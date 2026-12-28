@@ -1,0 +1,6 @@
+{
+  "name": "Ariel Gaming Mode",
+  "description": "Advanced non-root Android gaming optimization, Shizuku control, real-time hardware telemetry, Floating Performance HUD, Smart Cooling, and FrameGen compatibility lab.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

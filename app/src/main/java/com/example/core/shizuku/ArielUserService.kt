@@ -1,0 +1,456 @@
+package com.example.core.shizuku
+
+import android.content.Context
+import android.os.Build
+import android.util.Log
+import androidx.annotation.Keep
+import java.io.BufferedReader
+import java.io.File
+import java.io.InputStreamReader
+import java.util.Locale
+import java.util.concurrent.TimeUnit
+import java.util.zip.ZipInputStream
+import kotlin.system.exitProcess
+
+/**
+ * Runs inside the Shizuku privileged shell process (UID 2000 / ADB shell, NON-ROOT).
+ * Handles CMD Downscale, Dex2OAT, App Freezer, trim-caches + sync, INI file access,
+ * log reading, App Manager actions, and interactive QuickShell terminal commands.
+ */
+@Keep
+class ArielUserService : IArielUserService.Stub {
+
+    @Keep
+    constructor()
+
+    @Keep
+    @Suppress("UNUSED_PARAMETER")
+    constructor(context: Context)
+
+    private val pkgRegex = Regex("^[a-zA-Z0-9._]+$")
+    private val pkgCsvRegex = Regex("^[a-zA-Z0-9._,]*$")
+    private val safeModes = setOf("standard", "performance", "battery", "1", "2", "3")
+
+    override fun destroy() {
+        Log.i(TAG, "ArielUserService destroyed cleanly")
+        exitProcess(0)
+    }
+
+    override fun getDisplaySize(): String = exec(arrayOf("wm", "size"))
+    override fun setDisplaySize(width: Int, height: Int): String = "DEPRECATED: Use CMD Downscale per-game"
+    override fun resetDisplaySize(): String = exec(arrayOf("wm", "size", "reset"))
+    override fun getDisplayDensity(): String = exec(arrayOf("wm", "density"))
+    override fun setDisplayDensity(density: Int): String = "DEPRECATED: Use CMD Downscale per-game"
+    override fun resetDisplayDensity(): String = exec(arrayOf("wm", "density", "reset"))
+
+    override fun getScreenTimeoutMs(): String =
+        exec(arrayOf("settings", "get", "system", "screen_off_timeout"))
+
+    override fun setScreenTimeoutMs(timeoutMs: Long): String {
+        if (timeoutMs !in 15_000L..1_800_000L) {
+            return "ERROR: Timeout out of safe bounds ($timeoutMs)"
+        }
+        return exec(arrayOf("settings", "put", "system", "screen_off_timeout", timeoutMs.toString()))
+    }
+
+    override fun getPeakRefreshRate(): String =
+        exec(arrayOf("settings", "get", "system", "peak_refresh_rate"))
+
+    override fun setPeakRefreshRate(hz: Float): String {
+        if (hz !in 30f..240f) {
+            return "ERROR: Refresh rate out of bounds ($hz)"
+        }
+        return exec(arrayOf("settings", "put", "system", "peak_refresh_rate", hz.toString()))
+    }
+
+    override fun resetPeakRefreshRate(): String =
+        exec(arrayOf("settings", "delete", "system", "peak_refresh_rate"))
+
+    override fun forceStopBackgroundApp(packageName: String): String {
+        if (!pkgRegex.matches(packageName) || isCriticalPackage(packageName)) {
+            return "REJECTED: Protected or invalid package ($packageName)"
+        }
+        return exec(arrayOf("am", "force-stop", packageName))
+    }
+
+    override fun setGameMode(packageName: String, mode: String): String {
+        if (!pkgRegex.matches(packageName)) return "ERROR: Invalid package"
+        if (mode !in safeModes) return "ERROR: Invalid game mode"
+        return exec(arrayOf("cmd", "game", "mode", mode, packageName))
+    }
+
+    override fun readMemInfoSummary(): String = exec(arrayOf("cat", "/proc/meminfo"))
+    override fun readTopCpuStat(): String = exec(arrayOf("cat", "/proc/stat"))
+
+    override fun setGameIntervention(
+        packageName: String,
+        mode: Int,
+        downscale: Float,
+        targetFps: Int
+    ): String {
+        if (!pkgRegex.matches(packageName) || isCriticalPackage(packageName)) {
+            return "REJECTED: Invalid or protected package"
+        }
+        if (mode !in 1..3) return "ERROR: Mode must be 1..3"
+        val clampedScale = downscale.coerceIn(0.3f, 1.0f)
+        val args = mutableListOf("cmd", "game", "set", "--mode", mode.toString())
+        if (clampedScale < 0.99f) {
+            args += "--downscale"
+            args += String.format(Locale.US, "%.2f", clampedScale)
+        }
+        if (targetFps in listOf(30, 40, 45, 50, 60, 90, 120)) {
+            args += "--fps"
+            args += targetFps.toString()
+        }
+        args += packageName
+        return exec(args.toTypedArray())
+    }
+
+    override fun resetGameIntervention(packageName: String): String {
+        if (!pkgRegex.matches(packageName)) return "ERROR: Invalid package"
+        return exec(arrayOf("cmd", "game", "reset", packageName))
+    }
+
+    override fun setGameDownscale(packageName: String, downscale: Float): String {
+        if (!pkgRegex.matches(packageName) || isCriticalPackage(packageName)) {
+            return "REJECTED: Invalid or protected package ($packageName)"
+        }
+        val clamped = downscale.coerceIn(0.3f, 1.0f)
+        val ratioStr = String.format(Locale.US, "%.2f", clamped)
+        val out = StringBuilder()
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val res = if (clamped >= 0.99f) {
+                exec(arrayOf("cmd", "game", "set", "--downscale", "disable", packageName))
+            } else {
+                exec(arrayOf("cmd", "game", "set", "--downscale", ratioStr, packageName))
+            }
+            out.appendLine("[Android 13+ cmd game set] $res")
+            // If game set fails (some OEM ROMs prefer downscale), fallback cleanly
+            if (res.startsWith("EXIT_") || res.startsWith("ERROR")) {
+                val fb = if (clamped >= 0.99f) {
+                    exec(arrayOf("cmd", "game", "downscale", "reset", packageName))
+                } else {
+                    exec(arrayOf("cmd", "game", "downscale", ratioStr, packageName))
+                }
+                out.appendLine("[Fallback cmd game downscale] $fb")
+            }
+        } else {
+            val res = if (clamped >= 0.99f) {
+                exec(arrayOf("cmd", "game", "downscale", "reset", packageName))
+            } else {
+                exec(arrayOf("cmd", "game", "downscale", ratioStr, packageName))
+            }
+            out.appendLine("[Android 12 cmd game downscale] $res")
+        }
+        return out.toString().trim()
+    }
+
+    override fun resetGameDownscale(packageName: String): String {
+        if (!pkgRegex.matches(packageName)) return "ERROR: Invalid package"
+        val r1 = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            exec(arrayOf("cmd", "game", "set", "--downscale", "disable", packageName))
+        } else {
+            exec(arrayOf("cmd", "game", "downscale", "reset", packageName))
+        }
+        return r1
+    }
+
+    override fun readGfxFrameStats(packageName: String): String {
+        if (!pkgRegex.matches(packageName)) return "ERROR: Invalid package"
+        return exec(arrayOf("dumpsys", "gfxinfo", packageName, "framestats"))
+    }
+
+    override fun setDndEnabled(enabled: Boolean): String {
+        val state = if (enabled) "priority" else "off"
+        return exec(arrayOf("cmd", "notification", "set_dnd", state))
+    }
+
+    override fun getScreenBrightnessMode(): String =
+        exec(arrayOf("settings", "get", "system", "screen_brightness_mode"))
+
+    override fun setScreenBrightnessMode(mode: Int): String {
+        if (mode !in 0..1) return "ERROR: Brightness mode must be 0 or 1"
+        return exec(arrayOf("settings", "put", "system", "screen_brightness_mode", mode.toString()))
+    }
+
+    override fun getScreenBrightness(): String =
+        exec(arrayOf("settings", "get", "system", "screen_brightness"))
+
+    override fun setScreenBrightness(value: Int): String {
+        val clamped = value.coerceIn(10, 255)
+        return exec(arrayOf("settings", "put", "system", "screen_brightness", clamped.toString()))
+    }
+
+    override fun getGameDriverOptIn(): String =
+        exec(arrayOf("settings", "get", "global", "updatable_driver_production_opt_in_apps"))
+
+    override fun setGameDriverOptIn(csvPackages: String): String {
+        if (!pkgCsvRegex.matches(csvPackages)) return "ERROR: Invalid package list"
+        return if (csvPackages.isBlank()) {
+            exec(arrayOf("settings", "delete", "global", "updatable_driver_production_opt_in_apps"))
+        } else {
+            exec(arrayOf("settings", "put", "global", "updatable_driver_production_opt_in_apps", csvPackages))
+        }
+    }
+
+    override fun compilePackage(packageName: String, mode: String, force: Boolean): String {
+        if (!pkgRegex.matches(packageName)) return "ERROR: Invalid package"
+        val allowedModes = setOf("speed", "speed-profile", "everything", "space", "space-profile", "verify")
+        if (mode !in allowedModes) return "ERROR: Unsupported dex2oat mode ($mode)"
+        val args = mutableListOf("cmd", "package", "compile", "-m", mode)
+        if (force) args += "-f"
+        args += packageName
+        return exec(args.toTypedArray(), timeoutSec = 120)
+    }
+
+    override fun runBgDexoptJob(): String =
+        exec(arrayOf("cmd", "package", "bg-dexopt-job"), timeoutSec = 180)
+
+    override fun resetDexopt(packageName: String): String {
+        if (!pkgRegex.matches(packageName)) return "ERROR: Invalid package"
+        return exec(arrayOf("cmd", "package", "compile", "--reset", packageName))
+    }
+
+    override fun setPackageSuspended(packageName: String, suspended: Boolean): String {
+        if (!pkgRegex.matches(packageName) || isCriticalPackage(packageName)) {
+            return "REJECTED: Protected or invalid package ($packageName)"
+        }
+        val cmd = if (suspended) "suspend" else "unsuspend"
+        return exec(arrayOf("cmd", "package", cmd, "--user", "0", packageName))
+    }
+
+    override fun setPackageDisabled(packageName: String, disabled: Boolean): String {
+        if (!pkgRegex.matches(packageName) || isCriticalPackage(packageName)) {
+            return "REJECTED: Protected or invalid package ($packageName)"
+        }
+        return if (disabled) {
+            exec(arrayOf("pm", "disable-user", "--user", "0", packageName))
+        } else {
+            exec(arrayOf("pm", "enable", packageName))
+        }
+    }
+
+    override fun trimAppCaches(): String {
+        val trimOut = exec(arrayOf("pm", "trim-caches", "999G"))
+        val syncOut = exec(arrayOf("sync"))
+        return buildString {
+            appendLine("[pm trim-caches 999G] ${trimOut.ifBlank { "OK" }}")
+            appendLine("[sync] ${syncOut.ifBlank { "OK (I/O buffer flushed)" }}")
+            append("Catatan: echo 3 > /proc/sys/vm/drop_caches tetap membutuhkan akses ROOT.")
+        }
+    }
+
+    override fun killAllBackground(): String =
+        exec(arrayOf("am", "kill-all"))
+
+    override fun clearAppData(packageName: String): String {
+        if (!pkgRegex.matches(packageName) || isCriticalPackage(packageName)) {
+            return "REJECTED: Protected or invalid package ($packageName)"
+        }
+        return exec(arrayOf("pm", "clear", packageName))
+    }
+
+    override fun uninstallApp(packageName: String, keepData: Boolean): String {
+        if (!pkgRegex.matches(packageName) || isCriticalPackage(packageName)) {
+            return "REJECTED: Protected or invalid package ($packageName)"
+        }
+        val args = if (keepData) {
+            arrayOf("pm", "uninstall", "-k", "--user", "0", packageName)
+        } else {
+            arrayOf("pm", "uninstall", "--user", "0", packageName)
+        }
+        return exec(args)
+    }
+
+    override fun readGameConfigFile(absolutePath: String): String {
+        if (!isSafeAndroidDataPath(absolutePath)) {
+            return "ERROR: Path ditolak ($absolutePath)"
+        }
+        return try {
+            val file = File(absolutePath)
+            if (file.exists() && file.canRead()) {
+                file.readText(Charsets.UTF_8).take(262_144)
+            } else {
+                exec(arrayOf("cat", absolutePath))
+            }
+        } catch (e: Exception) {
+            exec(arrayOf("cat", absolutePath))
+        }
+    }
+
+    override fun writeGameConfigFile(absolutePath: String, content: String): String {
+        if (!isSafeAndroidDataPath(absolutePath)) {
+            return "ERROR: Path ditolak ($absolutePath)"
+        }
+        val safePath = absolutePath.replace("'", "'\\''")
+        val parent = File(absolutePath).parentFile?.absolutePath ?: return "ERROR: Invalid parent directory"
+        val safeParent = parent.replace("'", "'\\''")
+        return try {
+            val proc = ProcessBuilder("sh", "-c", "mkdir -p '$safeParent' && cat > '$safePath'")
+                .redirectErrorStream(true)
+                .start()
+            proc.outputStream.bufferedWriter(Charsets.UTF_8).use { it.write(content) }
+            val output = BufferedReader(InputStreamReader(proc.inputStream)).use { it.readText() }
+            val code = proc.waitFor()
+            if (code == 0) "OK: Tersimpan ke $absolutePath (${content.lines().size} baris)"
+            else "EXIT_$code: ${output.trim()}"
+        } catch (e: Exception) {
+            "ERROR: ${e.message}"
+        }
+    }
+
+    override fun deleteGameConfigFile(absolutePath: String): String {
+        if (!isSafeAndroidDataPath(absolutePath)) {
+            return "ERROR: Path ditolak ($absolutePath)"
+        }
+        return exec(arrayOf("rm", "-f", absolutePath))
+    }
+
+    override fun readGameLogTail(absolutePath: String, lineCount: Int): String {
+        if (!isSafeAndroidDataPath(absolutePath)) {
+            return "ERROR: Path ditolak ($absolutePath)"
+        }
+        val clamped = lineCount.coerceIn(10, 500)
+        return exec(arrayOf("tail", "-n", clamped.toString(), absolutePath))
+    }
+
+    override fun runQuickShell(command: String): String {
+        val trimmed = command.trim()
+        if (trimmed.isEmpty()) return ""
+        return exec(arrayOf("sh", "-c", trimmed), timeoutSec = 15, maxChars = 64_000)
+    }
+
+    override fun tryRenicePackage(packageName: String, priority: Int): String {
+        if (!pkgRegex.matches(packageName)) return "ERROR: Invalid package"
+        val prio = priority.coerceIn(-20, 19)
+        val pidOut = exec(arrayOf("pidof", packageName)).trim()
+        if (pidOut.isBlank() || pidOut.startsWith("EXIT_") || pidOut.startsWith("ERROR")) {
+            return "ERROR: Proses $packageName belum berjalan (buka game dulu lalu coba lagi)."
+        }
+        val pids = pidOut.split(Regex("\\s+")).filter { it.all(Char::isDigit) }
+        val results = pids.map { pid ->
+            val r = exec(arrayOf("renice", "-n", prio.toString(), "-p", pid))
+            "PID $pid -> ${r.ifBlank { "OK (renice $prio)" }}"
+        }
+        return results.joinToString("\n")
+    }
+
+    override fun readThermalZones(): String =
+        exec(arrayOf("sh", "-c", "for z in /sys/class/thermal/thermal_zone*; do t=\$(cat \$z/type 2>/dev/null); v=\$(cat \$z/temp 2>/dev/null); if [ -n \"\$v\" ]; then echo \"\$t:\$v\"; fi; done | head -n 25"))
+
+    override fun listGameDataDir(packageName: String): String {
+        if (!pkgRegex.matches(packageName)) return "ERROR: Invalid package"
+        val path = "/storage/emulated/0/Android/data/$packageName/files"
+        return exec(arrayOf("sh", "-c", "ls -la '$path' 2>&1"))
+    }
+
+    override fun scanGameConfigDirs(packageName: String): String {
+        if (!pkgRegex.matches(packageName)) return "ERROR: Invalid package"
+        val root = "/storage/emulated/0/Android/data/$packageName"
+        val cmd = """
+            if [ ! -d '$root' ]; then echo "MISSING"; exit 0; fi
+            find '$root' -maxdepth 9 -type d \( -iname 'Android' -o -iname 'Config' \) 2>/dev/null | head -n 12 | sed 's/^/CONFIG:/'
+            find '$root' -maxdepth 9 -type f \( -iname 'Engine.ini' -o -iname '*.log' \) 2>/dev/null | head -n 20 | while read f; do
+              case "${'$'}f" in
+                *.ini|*.INI) echo "INI:${'$'}f" ;;
+                *.log|*.LOG) echo "LOG:${'$'}f" ;;
+              esac
+            done
+        """.trimIndent()
+        return exec(arrayOf("sh", "-c", cmd), timeoutSec = 15, maxChars = 32_000)
+    }
+
+    override fun extractZipToGameData(zipSourcePath: String, targetDir: String): String {
+        if (!isSafeAndroidDataPath(targetDir)) {
+            return "ERROR: Target dir tidak aman ($targetDir)"
+        }
+        return try {
+            val zipFile = File(zipSourcePath)
+            if (!zipFile.exists()) return "ERROR: File zip tidak ditemukan ($zipSourcePath)"
+            val destRoot = File(targetDir).canonicalFile
+            var extracted = 0
+            ZipInputStream(zipFile.inputStream().buffered()).use { zis ->
+                var entry = zis.nextEntry
+                while (entry != null) {
+                    val outFile = File(destRoot, entry.name).canonicalFile
+                    if (!outFile.path.startsWith(destRoot.path)) {
+                        return "ERROR: Zip slip path terdeteksi (${entry.name})"
+                    }
+                    if (entry.isDirectory) {
+                        outFile.mkdirs()
+                    } else {
+                        outFile.parentFile?.mkdirs()
+                        outFile.outputStream().use { zis.copyTo(it) }
+                        extracted++
+                    }
+                    zis.closeEntry()
+                    entry = zis.nextEntry
+                }
+            }
+            "OK: $extracted file diekstrak ke $targetDir"
+        } catch (e: Exception) {
+            "ERROR: ${e.message}"
+        }
+    }
+
+    private fun isSafeAndroidDataPath(path: String): Boolean {
+        val norm = path.replace('\\', '/')
+        if (norm.contains("..")) return false
+        return norm.startsWith("/storage/emulated/0/Android/data/") ||
+            norm.startsWith("/sdcard/Android/data/")
+    }
+
+    private fun isCriticalPackage(pkg: String): Boolean {
+        val lower = pkg.lowercase()
+        return lower == "android" ||
+            lower.startsWith("com.android.systemui") ||
+            lower.startsWith("com.android.settings") ||
+            lower.startsWith("com.android.phone") ||
+            lower.startsWith("com.android.server.telecom") ||
+            lower.startsWith("com.android.providers") ||
+            lower.startsWith("com.android.wifi") ||
+            lower.startsWith("com.android.networkstack") ||
+            lower.startsWith("com.android.bluetooth") ||
+            lower.startsWith("com.android.launcher") ||
+            lower == "com.google.android.apps.nexuslauncher" ||
+            lower == "com.sec.android.app.launcher" ||
+            lower == "com.miui.home" ||
+            lower == "com.oppo.launcher" ||
+            lower == "com.vivo.launcher" ||
+            lower.startsWith("com.transsion.launcher") ||
+            lower == "com.google.android.gms" ||
+            lower == "com.google.android.gsf" ||
+            lower.contains("inputmethod") ||
+            lower.contains("keyboard") ||
+            lower.contains("gboard") ||
+            lower.contains("honeyboard") ||
+            lower.contains("swiftkey") ||
+            lower.startsWith("moe.shizuku") ||
+            lower == "com.aistudio.arielgaming.xkvqrm"
+    }
+
+    private fun exec(command: Array<String>, timeoutSec: Long = 20, maxChars: Int = 128_000): String {
+        return try {
+            val process = ProcessBuilder(*command)
+                .redirectErrorStream(true)
+                .start()
+            val output = BufferedReader(InputStreamReader(process.inputStream)).use {
+                it.readText().take(maxChars)
+            }
+            val finished = process.waitFor(timeoutSec, TimeUnit.SECONDS)
+            if (!finished) {
+                process.destroyForcibly()
+                return "ERROR: Timeout after ${timeoutSec}s"
+            }
+            val code = process.exitValue()
+            if (code == 0) output.trim() else "EXIT_$code: ${output.trim()}"
+        } catch (e: Exception) {
+            "ERROR: ${e.message ?: "Command failed"}"
+        }
+    }
+
+    companion object {
+        private const val TAG = "ArielUserService"
+    }
+}

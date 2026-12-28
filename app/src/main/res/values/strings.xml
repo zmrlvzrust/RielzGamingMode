@@ -1,0 +1,11 @@
+<resources>
+    <string name="app_name">Ariel Gaming Mode</string>
+    <string name="channel_hud_name">Floating Performance HUD</string>
+    <string name="channel_hud_desc">Live overlay telemetry monitoring while Gaming Mode is active</string>
+    <string name="channel_cooling_name">Smart Cooling Alerts</string>
+    <string name="channel_cooling_desc">Thermal notifications during post-gaming cooling</string>
+    <string name="hud_notification_title">Ariel Gaming Mode Active</string>
+    <string name="hud_notification_text">Floating Performance HUD is monitoring device telemetry</string>
+    <string name="hud_stop_action">Stop HUD</string>
+    <string name="fgs_special_use_subtype">Real-time gaming performance telemetry overlay HUD and thermal cooling monitor activated explicitly by the user.</string>
+</resources>
