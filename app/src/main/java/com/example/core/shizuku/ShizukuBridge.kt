@@ -3,8 +3,11 @@ package com.example.core.shizuku
 import android.content.ComponentName
 import android.content.Context
 import android.content.ServiceConnection
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.util.Log
 import com.example.BuildConfig
 import kotlinx.coroutines.Dispatchers
@@ -24,6 +27,8 @@ data class ShizukuStatus(
     val hasPermission: Boolean = false,
     val isConnected: Boolean = false,
     val isUserServiceBound: Boolean = false,
+    val isBinding: Boolean = false,
+    val bindError: String? = null,
     val version: String? = null,
     val uid: Int? = null,
     val lastCheckedAt: Long = 0L,
@@ -38,73 +43,220 @@ data class ShizukuStatus(
  */
 class ShizukuBridge(private val context: Context) {
 
+    private val mainHandler = Handler(Looper.getMainLooper())
+
     private val _status = MutableStateFlow(ShizukuStatus())
     val status: StateFlow<ShizukuStatus> = _status.asStateFlow()
 
     @Volatile
     private var userService: IArielUserService? = null
 
+    @Volatile
+    private var currentBinder: IBinder? = null
+
+    @Volatile
+    private var isBindingInFlight: Boolean = false
+
+    @Volatile
+    private var lastBindError: String? = null
+
+    @Volatile
+    private var hasHadFailedBind: Boolean = false
+
+    private val isDebuggableApk: Boolean =
+        (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+
     private val userServiceArgs = Shizuku.UserServiceArgs(
         ComponentName(context.packageName, ArielUserService::class.java.name)
     )
         .daemon(false)
         .processNameSuffix("ariel_service")
-        .debuggable(BuildConfig.DEBUG)
+        .tag("ariel_user_service")
+        .debuggable(isDebuggableApk)
         .version(BuildConfig.VERSION_CODE)
 
-    private val serviceConnection = object : ServiceConnection {
-        override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
-            if (service != null && service.pingBinder()) {
-                userService = IArielUserService.Stub.asInterface(service)
-                _status.update {
-                    it.copy(
-                        isConnected = true,
-                        isUserServiceBound = true,
-                        lastCheckedAt = System.currentTimeMillis(),
-                        lastMessage = "Shizuku UserService connected and ready"
-                    )
-                }
+    private val bindTimeoutRunnable = Runnable {
+        if (isBindingInFlight && userService == null) {
+            isBindingInFlight = false
+            hasHadFailedBind = true
+            val peekInfo = peekServiceVersionSafe()
+            val detail = if (peekInfo >= 0) {
+                "Terdeteksi service lama (v$peekInfo) yang macet. "
+            } else {
+                ""
             }
-        }
-
-        override fun onServiceDisconnected(name: ComponentName?) {
-            userService = null
+            val msg = "Bind UserService timeout (${BIND_TIMEOUT_MS / 1000}s). ${detail}Coba tekan RECONNECT, matikan optimasi baterai Shizuku & Ariel, atau restart Shizuku."
+            lastBindError = msg
+            Log.w(TAG, msg)
             _status.update {
                 it.copy(
                     isConnected = false,
                     isUserServiceBound = false,
+                    isBinding = false,
+                    bindError = msg,
                     lastCheckedAt = System.currentTimeMillis(),
-                    lastMessage = "Shizuku UserService disconnected"
+                    lastMessage = msg
                 )
             }
         }
     }
 
+    private var pendingReconnectRunnable: Runnable? = null
+
+    private val serviceDeathRecipient = IBinder.DeathRecipient {
+        mainHandler.post {
+            Log.w(TAG, "ArielUserService binder died")
+            clearBoundService("Proses ArielUserService berhenti tiba-tiba. Ketuk Hubungkan atau Reconnect.")
+        }
+    }
+
+    private val serviceConnection = object : ServiceConnection {
+        override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
+            mainHandler.post {
+                cancelBindTimeout()
+                if (service == null || !service.pingBinder()) {
+                    isBindingInFlight = false
+                    hasHadFailedBind = true
+                    val msg = "Bind gagal: binder ArielUserService kosong atau tidak merespons. Coba tekan RECONNECT."
+                    lastBindError = msg
+                    _status.update {
+                        it.copy(
+                            isConnected = false,
+                            isUserServiceBound = false,
+                            isBinding = false,
+                            bindError = msg,
+                            lastCheckedAt = System.currentTimeMillis(),
+                            lastMessage = msg
+                        )
+                    }
+                    return@post
+                }
+                try {
+                    val iface = IArielUserService.Stub.asInterface(service)
+                    if (iface == null) {
+                        throw IllegalStateException("Stub.asInterface mengembalikan null")
+                    }
+                    unlinkCurrentBinder()
+                    currentBinder = service
+                    try {
+                        service.linkToDeath(serviceDeathRecipient, 0)
+                    } catch (t: Throwable) {
+                        Log.w(TAG, "linkToDeath failed: ${t.message}")
+                    }
+                    userService = iface
+                    isBindingInFlight = false
+                    lastBindError = null
+                    hasHadFailedBind = false
+                    val uid = runCatching { Shizuku.getUid() }.getOrNull()
+                    _status.update {
+                        it.copy(
+                            isRunning = true,
+                            hasPermission = true,
+                            isConnected = true,
+                            isUserServiceBound = true,
+                            isBinding = false,
+                            bindError = null,
+                            uid = uid ?: it.uid,
+                            lastCheckedAt = System.currentTimeMillis(),
+                            lastMessage = "Terhubung (UID ${uid ?: "?"}) — Non-root bridge aktif"
+                        )
+                    }
+                } catch (t: Throwable) {
+                    isBindingInFlight = false
+                    hasHadFailedBind = true
+                    val msg = "Gagal menghubungkan interface UserService: ${t.message ?: t::class.java.simpleName}"
+                    lastBindError = msg
+                    Log.e(TAG, msg, t)
+                    _status.update {
+                        it.copy(
+                            isConnected = false,
+                            isUserServiceBound = false,
+                            isBinding = false,
+                            bindError = msg,
+                            lastCheckedAt = System.currentTimeMillis(),
+                            lastMessage = msg
+                        )
+                    }
+                }
+            }
+        }
+
+        override fun onServiceDisconnected(name: ComponentName?) {
+            mainHandler.post {
+                clearBoundService("ArielUserService terputus. Ketuk Hubungkan untuk menyambung ulang.")
+            }
+        }
+
+        override fun onBindingDied(name: ComponentName?) {
+            mainHandler.post {
+                hasHadFailedBind = true
+                clearBoundService("Binding ArielUserService mati (onBindingDied). Coba tekan RECONNECT atau restart Shizuku.")
+            }
+        }
+
+        override fun onNullBinding(name: ComponentName?) {
+            mainHandler.post {
+                cancelBindTimeout()
+                isBindingInFlight = false
+                hasHadFailedBind = true
+                val msg = "Shizuku mengembalikan null binding. Pastikan versi Shizuku terbaru lalu tekan RECONNECT."
+                lastBindError = msg
+                _status.update {
+                    it.copy(
+                        isConnected = false,
+                        isUserServiceBound = false,
+                        isBinding = false,
+                        bindError = msg,
+                        lastCheckedAt = System.currentTimeMillis(),
+                        lastMessage = msg
+                    )
+                }
+            }
+        }
+    }
+
     private val binderReceivedListener = Shizuku.OnBinderReceivedListener {
-        refreshStatus("Shizuku binder received")
-        if (hasShizukuPermissionSafe()) {
-            bindUserService()
+        mainHandler.post {
+            refreshStatus("Shizuku binder diterima")
+            if (hasShizukuPermissionSafe() && userService == null && !isBindingInFlight) {
+                bindUserServiceInternal(forceUnbindFirst = false)
+            }
         }
     }
 
     private val binderDeadListener = Shizuku.OnBinderDeadListener {
-        userService = null
-        _status.update {
-            it.copy(
-                isRunning = false,
-                isConnected = false,
-                isUserServiceBound = false,
-                lastCheckedAt = System.currentTimeMillis(),
-                lastMessage = "Shizuku service stopped"
-            )
+        mainHandler.post {
+            cancelPendingReconnect()
+            cancelBindTimeout()
+            unlinkCurrentBinder()
+            userService = null
+            isBindingInFlight = false
+            lastBindError = null
+            _status.update {
+                it.copy(
+                    isRunning = false,
+                    hasPermission = false,
+                    isConnected = false,
+                    isUserServiceBound = false,
+                    isBinding = false,
+                    bindError = null,
+                    lastCheckedAt = System.currentTimeMillis(),
+                    lastMessage = "Layanan Shizuku berhenti. Jalankan kembali dari aplikasi Shizuku."
+                )
+            }
         }
     }
 
     private val permissionResultListener = Shizuku.OnRequestPermissionResultListener { requestCode, grantResult ->
         if (requestCode == REQUEST_CODE_SHIZUKU) {
-            val granted = grantResult == PackageManager.PERMISSION_GRANTED
-            refreshStatus(if (granted) "Shizuku permission granted" else "Shizuku permission denied by user")
-            if (granted) bindUserService()
+            mainHandler.post {
+                val granted = grantResult == PackageManager.PERMISSION_GRANTED
+                lastBindError = null
+                refreshStatus(if (granted) "Izin diterima, menghubungkan ArielUserService..." else "Izin Shizuku ditolak oleh pengguna")
+                if (granted) {
+                    bindUserServiceInternal(forceUnbindFirst = false)
+                }
+            }
         }
     }
 
@@ -159,20 +311,41 @@ class ShizukuBridge(private val context: Context) {
             }
         } else null
         val granted = if (running) hasShizukuPermissionSafe() else false
+
+        // Detect silently dead UserService binder
+        if (userService != null && (currentBinder?.isBinderAlive != true || !running || !granted)) {
+            unlinkCurrentBinder()
+            userService = null
+        }
+
+        if (!running || !granted) {
+            cancelBindTimeout()
+            isBindingInFlight = false
+            lastBindError = null
+        }
+
+        val bound = running && granted && userService != null
+        val binding = running && granted && !bound && isBindingInFlight
+        val activeError = if (running && granted && !bound && !binding) lastBindError else null
+
         val message = reason ?: when {
             !installed -> "Shizuku belum terpasang di perangkat ini"
             !running -> "Shizuku mati. Jalankan via Wireless Debugging di aplikasi Shizuku."
             !granted -> "Shizuku aktif. Beri izin akses untuk mengaktifkan kontrol penuh."
-            userService == null -> "Izin diterima. Ketuk Hubungkan untuk bind UserService."
-            else -> "Terhubung (UID ${uid ?: "?"}) — Non-root bridge aktif"
+            bound -> "Terhubung (UID ${uid ?: "?"}) — Non-root bridge aktif"
+            binding -> "Menghubungkan ArielUserService..."
+            activeError != null -> activeError
+            else -> "Izin diterima. Ketuk Hubungkan untuk bind UserService."
         }
         _status.update {
             it.copy(
                 isInstalled = installed,
                 isRunning = running,
                 hasPermission = granted,
-                isConnected = running && granted && userService != null,
-                isUserServiceBound = userService != null,
+                isConnected = bound,
+                isUserServiceBound = bound,
+                isBinding = binding,
+                bindError = activeError,
                 version = version,
                 uid = uid,
                 lastCheckedAt = System.currentTimeMillis(),
@@ -182,62 +355,213 @@ class ShizukuBridge(private val context: Context) {
     }
 
     fun requestPermission() {
-        refreshStatus()
-        if (!_status.value.isRunning) {
-            _status.update { it.copy(lastMessage = "Tidak bisa minta izin: layanan Shizuku mati") }
-            return
-        }
-        try {
-            if (Shizuku.isPreV11()) {
-                _status.update { it.copy(lastMessage = "Versi Shizuku terlalu lama (< v11). Mohon perbarui.") }
-                return
+        mainHandler.post {
+            refreshStatus()
+            if (!_status.value.isRunning) {
+                _status.update { it.copy(lastMessage = "Tidak bisa minta izin: layanan Shizuku mati") }
+                return@post
             }
-            if (hasShizukuPermissionSafe()) {
-                bindUserService()
-            } else if (Shizuku.shouldShowRequestPermissionRationale()) {
-                _status.update { it.copy(lastMessage = "Izin ditolak. Aktifkan Ariel dari aplikasi Shizuku.") }
-            } else {
-                Shizuku.requestPermission(REQUEST_CODE_SHIZUKU)
+            try {
+                if (Shizuku.isPreV11()) {
+                    _status.update { it.copy(lastMessage = "Versi Shizuku terlalu lama (< v11). Mohon perbarui.") }
+                    return@post
+                }
+                if (hasShizukuPermissionSafe()) {
+                    bindUserServiceInternal(forceUnbindFirst = hasHadFailedBind)
+                } else if (Shizuku.shouldShowRequestPermissionRationale()) {
+                    _status.update { it.copy(lastMessage = "Izin ditolak. Aktifkan Ariel dari aplikasi Shizuku.") }
+                } else {
+                    Shizuku.requestPermission(REQUEST_CODE_SHIZUKU)
+                }
+            } catch (t: Throwable) {
+                _status.update { it.copy(lastMessage = "Gagal meminta izin: ${t.message}") }
             }
-        } catch (t: Throwable) {
-            _status.update { it.copy(lastMessage = "Gagal meminta izin: ${t.message}") }
         }
     }
 
     fun connect() {
-        refreshStatus()
-        val s = _status.value
-        if (!s.isRunning) return
-        if (!s.hasPermission) {
-            requestPermission()
-            return
+        mainHandler.post {
+            if (isBindingInFlight) return@post
+            refreshStatus()
+            val s = _status.value
+            if (!s.isRunning) return@post
+            if (!s.hasPermission) {
+                requestPermission()
+                return@post
+            }
+            if (s.isUserServiceBound && currentBinder?.isBinderAlive == true) {
+                return@post
+            }
+            bindUserServiceInternal(forceUnbindFirst = hasHadFailedBind)
         }
-        bindUserService()
     }
 
     fun reconnect() {
-        disconnect()
-        connect()
+        mainHandler.post {
+            cancelPendingReconnect()
+            cancelBindTimeout()
+            lastBindError = null
+            unbindSafe(remove = true)
+            unlinkCurrentBinder()
+            userService = null
+            isBindingInFlight = true
+            _status.update {
+                it.copy(
+                    isConnected = false,
+                    isUserServiceBound = false,
+                    isBinding = true,
+                    bindError = null,
+                    lastCheckedAt = System.currentTimeMillis(),
+                    lastMessage = "Membersihkan sesi lama & menghubungkan ulang..."
+                )
+            }
+            val runnable = Runnable {
+                pendingReconnectRunnable = null
+                refreshStatus()
+                val s = _status.value
+                if (!s.isRunning || !s.hasPermission) {
+                    isBindingInFlight = false
+                    refreshStatus()
+                    return@Runnable
+                }
+                performBindCall()
+            }
+            pendingReconnectRunnable = runnable
+            mainHandler.postDelayed(runnable, RECONNECT_DELAY_MS)
+        }
     }
 
     fun disconnect() {
+        mainHandler.post {
+            cancelPendingReconnect()
+            cancelBindTimeout()
+            unbindSafe(remove = true)
+            unlinkCurrentBinder()
+            userService = null
+            isBindingInFlight = false
+            lastBindError = null
+            hasHadFailedBind = false
+            refreshStatus("Terputus dari Shizuku UserService")
+        }
+    }
+
+    private fun bindUserServiceInternal(forceUnbindFirst: Boolean) {
+        if (isBindingInFlight) return
+        if (!runCatching { Shizuku.pingBinder() }.getOrDefault(false)) {
+            refreshStatus()
+            return
+        }
+        if (runCatching { Shizuku.isPreV11() }.getOrDefault(false)) {
+            val msg = "Versi Shizuku terlalu lama (< v11). Mohon perbarui Shizuku."
+            lastBindError = msg
+            _status.update { it.copy(bindError = msg, lastMessage = msg, isBinding = false) }
+            return
+        }
+        cancelPendingReconnect()
+        cancelBindTimeout()
+        lastBindError = null
+        isBindingInFlight = true
+        _status.update {
+            it.copy(
+                isBinding = true,
+                bindError = null,
+                lastCheckedAt = System.currentTimeMillis(),
+                lastMessage = if (forceUnbindFirst) {
+                    "Membersihkan binding lama & menghubungkan ArielUserService..."
+                } else {
+                    "Menghubungkan ArielUserService..."
+                }
+            )
+        }
+        if (forceUnbindFirst) {
+            unbindSafe(remove = true)
+            val runnable = Runnable {
+                pendingReconnectRunnable = null
+                if (!isBindingInFlight) return@Runnable
+                performBindCall()
+            }
+            pendingReconnectRunnable = runnable
+            mainHandler.postDelayed(runnable, RECONNECT_DELAY_MS)
+        } else {
+            performBindCall()
+        }
+    }
+
+    private fun performBindCall() {
         try {
-            Shizuku.unbindUserService(userServiceArgs, serviceConnection, true)
+            Shizuku.bindUserService(userServiceArgs, serviceConnection)
+            mainHandler.removeCallbacks(bindTimeoutRunnable)
+            mainHandler.postDelayed(bindTimeoutRunnable, BIND_TIMEOUT_MS)
+        } catch (t: Throwable) {
+            cancelBindTimeout()
+            isBindingInFlight = false
+            hasHadFailedBind = true
+            val msg = "Bind gagal: ${t.message ?: t::class.java.simpleName}"
+            lastBindError = msg
+            Log.e(TAG, "Failed to bind UserService", t)
+            _status.update {
+                it.copy(
+                    isConnected = false,
+                    isUserServiceBound = false,
+                    isBinding = false,
+                    bindError = msg,
+                    lastCheckedAt = System.currentTimeMillis(),
+                    lastMessage = msg
+                )
+            }
+        }
+    }
+
+    private fun clearBoundService(message: String) {
+        cancelBindTimeout()
+        unlinkCurrentBinder()
+        userService = null
+        isBindingInFlight = false
+        lastBindError = message
+        _status.update {
+            it.copy(
+                isConnected = false,
+                isUserServiceBound = false,
+                isBinding = false,
+                bindError = message,
+                lastCheckedAt = System.currentTimeMillis(),
+                lastMessage = message
+            )
+        }
+    }
+
+    private fun unbindSafe(remove: Boolean) {
+        try {
+            Shizuku.unbindUserService(userServiceArgs, serviceConnection, remove)
         } catch (t: Throwable) {
             Log.w(TAG, "unbindUserService error: ${t.message}")
         }
-        userService = null
-        refreshStatus("Terputus dari Shizuku UserService")
     }
 
-    private fun bindUserService() {
-        try {
-            Shizuku.bindUserService(userServiceArgs, serviceConnection)
-            _status.update { it.copy(lastMessage = "Menghubungkan ArielUserService...") }
-        } catch (t: Throwable) {
-            Log.e(TAG, "Failed to bind UserService", t)
-            _status.update { it.copy(lastMessage = "Bind gagal: ${t.message}") }
+    private fun unlinkCurrentBinder() {
+        currentBinder?.let { binder ->
+            try {
+                binder.unlinkToDeath(serviceDeathRecipient, 0)
+            } catch (_: Throwable) {
+                // Already dead/unlinked
+            }
         }
+        currentBinder = null
+    }
+
+    private fun peekServiceVersionSafe(): Int = try {
+        Shizuku.peekUserService(userServiceArgs, serviceConnection)
+    } catch (_: Throwable) {
+        -1
+    }
+
+    private fun cancelBindTimeout() {
+        mainHandler.removeCallbacks(bindTimeoutRunnable)
+    }
+
+    private fun cancelPendingReconnect() {
+        pendingReconnectRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingReconnectRunnable = null
     }
 
     suspend fun getDisplaySize(): String? = runService { it.displaySize }
@@ -425,5 +749,7 @@ class ShizukuBridge(private val context: Context) {
         private const val TAG = "ShizukuBridge"
         const val SHIZUKU_PACKAGE = "moe.shizuku.privileged.api"
         private const val REQUEST_CODE_SHIZUKU = 4109
+        private const val BIND_TIMEOUT_MS = 10_000L
+        private const val RECONNECT_DELAY_MS = 400L
     }
 }

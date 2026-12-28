@@ -11,6 +11,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Link
@@ -20,6 +22,7 @@ import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -77,11 +80,16 @@ fun ShizukuManagerScreen(
             item {
                 val pillColor = when {
                     status.isReady -> ThermalGood
+                    status.isBinding -> NeonCyan
+                    status.bindError != null -> ThermalCritical
                     status.isRunning -> ThermalWarm
                     else -> ThermalCritical
                 }
                 val pillLabel = when {
                     status.isReady -> "CONNECTED"
+                    status.isBinding -> "CONNECTING..."
+                    status.bindError != null -> "BIND FAILED"
+                    status.isRunning && status.hasPermission -> "PERMISSION OK"
                     status.isRunning -> "RUNNING • LOCKED"
                     else -> "NOT RUNNING"
                 }
@@ -105,11 +113,29 @@ fun ShizukuManagerScreen(
                     InfoKeyValueRow("Installed", if (status.isInstalled) "Yes" else "No", if (status.isInstalled) ThermalGood else ThermalCritical)
                     InfoKeyValueRow("Service Running", if (status.isRunning) "Running" else "Not Running", if (status.isRunning) ThermalGood else ThermalCritical)
                     InfoKeyValueRow("App Permission", if (status.hasPermission) "Granted" else "Denied / Pending", if (status.hasPermission) ThermalGood else ThermalWarm)
-                    InfoKeyValueRow("UserService Binder", if (status.isUserServiceBound) "Bound" else "Not Bound", if (status.isUserServiceBound) ThermalGood else TextSecondary)
+                    InfoKeyValueRow(
+                        "UserService Binder",
+                        when {
+                            status.isUserServiceBound -> "Bound"
+                            status.isBinding -> "Connecting..."
+                            status.bindError != null -> "Failed"
+                            else -> "Not Bound"
+                        },
+                        when {
+                            status.isUserServiceBound -> ThermalGood
+                            status.isBinding -> NeonCyan
+                            status.bindError != null -> ThermalCritical
+                            else -> TextSecondary
+                        }
+                    )
                     InfoKeyValueRow("Shizuku Version", status.version ?: "Unavailable")
                     InfoKeyValueRow("Shell UID", status.uid?.toString() ?: "N/A")
                     Spacer(Modifier.height(8.dp))
-                    Text(status.lastMessage, style = MaterialTheme.typography.bodySmall, color = NeonCyan)
+                    Text(
+                        text = status.lastMessage,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (status.bindError != null) ThermalCritical else NeonCyan
+                    )
                 }
             }
 
@@ -120,16 +146,26 @@ fun ShizukuManagerScreen(
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Button(
                             onClick = onConnect,
-                            enabled = status.isRunning,
+                            enabled = status.isRunning && !status.isBinding && !status.isUserServiceBound,
                             colors = ButtonDefaults.buttonColors(containerColor = NeonCyan, contentColor = ObsidianBlack),
                             modifier = Modifier.weight(1f).height(48.dp).testTag("shizuku_connect_button")
                         ) {
-                            Icon(Icons.Filled.Link, contentDescription = null)
-                            Text(" CONNECT")
+                            if (status.isBinding) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = ObsidianBlack
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text("BINDING...")
+                            } else {
+                                Icon(Icons.Filled.Link, contentDescription = null)
+                                Text(if (status.isUserServiceBound) " BOUND" else " CONNECT")
+                            }
                         }
                         OutlinedButton(
                             onClick = onRequestPermission,
-                            enabled = status.isRunning,
+                            enabled = status.isRunning && !status.isBinding,
                             modifier = Modifier.weight(1f).height(48.dp).testTag("shizuku_request_perm_button")
                         ) {
                             Icon(Icons.Filled.Security, contentDescription = null)
@@ -148,7 +184,7 @@ fun ShizukuManagerScreen(
                         }
                         OutlinedButton(
                             onClick = onDisconnect,
-                            enabled = status.isUserServiceBound,
+                            enabled = status.isUserServiceBound || status.isBinding,
                             modifier = Modifier.weight(1f).height(48.dp).testTag("shizuku_disconnect_button")
                         ) {
                             Icon(Icons.Filled.LinkOff, contentDescription = null)

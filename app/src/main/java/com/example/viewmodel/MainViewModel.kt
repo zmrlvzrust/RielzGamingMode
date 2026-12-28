@@ -352,7 +352,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             while (isActive) {
                 delay(15_000L)
-                if (!shizukuStatus.value.isReady) {
+                if (!shizukuStatus.value.isReady && !shizukuStatus.value.isBinding) {
                     shizukuBridge.refreshStatus()
                 }
             }
