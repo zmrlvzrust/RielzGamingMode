@@ -94,9 +94,15 @@ fun SmartCoolingScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(148.dp)
+                        .height(152.dp)
                         .clip(RoundedCornerShape(24.dp))
-                        .border(0.9.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(24.dp))
+                        .border(
+                            1.1.dp,
+                            Brush.verticalGradient(
+                                listOf(thermalColor.copy(alpha = 0.65f), Color.White.copy(alpha = 0.08f))
+                            ),
+                            RoundedCornerShape(24.dp)
+                        )
                 ) {
                     AsyncImage(
                         model = R.drawable.img_cooling_banner_1798381648664,
@@ -191,12 +197,26 @@ fun SmartCoolingScreen(
             item {
                 CyberCard {
                     SectionHeader(title = "Cooling Mode")
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         CoolingMode.entries.forEach { mode ->
+                            val selected = activeMode == mode
                             FilterChip(
-                                selected = activeMode == mode,
+                                selected = selected,
                                 onClick = { onUpdateConfig(coolingConfig.copy(mode = mode.id)) },
-                                label = { Text(mode.label.substringBefore(" ")) }
+                                label = { Text(mode.label.substringBefore(" ")) },
+                                shape = RoundedCornerShape(12.dp),
+                                colors = androidx.compose.material3.FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = NeonCyan.copy(alpha = 0.18f),
+                                    selectedLabelColor = NeonCyan,
+                                    containerColor = com.example.ui.theme.CarbonSurface,
+                                    labelColor = TextSecondary
+                                ),
+                                border = androidx.compose.material3.FilterChipDefaults.filterChipBorder(
+                                    enabled = true,
+                                    selected = selected,
+                                    borderColor = com.example.ui.theme.GlassStroke,
+                                    selectedBorderColor = NeonCyan.copy(alpha = 0.6f)
+                                )
                             )
                         }
                     }

@@ -30,6 +30,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SportsEsports
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -44,6 +45,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -53,10 +55,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.drawable.toBitmap
@@ -67,11 +71,13 @@ import com.example.data.db.GameProfileEntity
 import com.example.ui.components.CyberCard
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.StatusPill
+import com.example.ui.theme.AccentAmber
+import com.example.ui.theme.AccentEmerald
 import com.example.ui.theme.CarbonSurface
 import com.example.ui.theme.ElectricBlue
 import com.example.ui.theme.ElevatedCarbon
-import com.example.ui.theme.GlassStroke
 import com.example.ui.theme.NeonCyan
+import com.example.ui.theme.NeonCyanDim
 import com.example.ui.theme.ObsidianBlack
 import com.example.ui.theme.TacticalPurple
 import com.example.ui.theme.TextMuted
@@ -95,16 +101,29 @@ fun GamesLibraryScreen(
     var showAddDialog by remember { mutableStateOf(false) }
     var editingProfile by remember { mutableStateOf<GameProfileEntity?>(null) }
     var appSearch by remember { mutableStateOf("") }
+    var filterIndex by remember { mutableIntStateOf(0) } // 0 = Semua, 1 = Target, 2 = Manual
 
     val iconMap = remember(installedApps) { installedApps.associate { it.packageName to it.icon } }
+    val filteredProfiles = remember(gameProfiles, filterIndex, selectedGamePackage) {
+        when (filterIndex) {
+            1 -> gameProfiles.filter { it.packageName == selectedGamePackage }
+            2 -> gameProfiles.filter { it.isManuallyAdded }
+            else -> gameProfiles
+        }
+    }
 
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Transparent)
     ) {
-        val columns = if (maxWidth >= 600.dp) 2 else 1
-        val rows = remember(gameProfiles, columns) { gameProfiles.chunked(columns) }
+        val columns = when {
+            maxWidth >= 700.dp -> 4
+            maxWidth >= 480.dp -> 3
+            else -> 2
+        }
+        val gridItems = remember(filteredProfiles) { filteredProfiles.map<GameProfileEntity, GameProfileEntity?> { it } + null }
+        val rows = remember(gridItems, columns) { gridItems.chunked(columns) }
 
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
@@ -136,65 +155,85 @@ fun GamesLibraryScreen(
                 )
             }
 
-            if (gameProfiles.isEmpty()) {
-                item {
-                    CyberCard(cornerRadius = 24.dp) {
-                        Column(
+            // Filter Pills (Ref #4 style)
+            item {
+                val filterLabels = listOf("Semua", "Target", "Manual")
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    filterLabels.forEachIndexed { idx, label ->
+                        val active = filterIndex == idx
+                        Box(
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 28.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(56.dp)
-                                    .clip(RoundedCornerShape(18.dp))
-                                    .background(NeonCyan.copy(alpha = 0.12f)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.SportsEsports,
-                                    contentDescription = null,
-                                    tint = NeonCyan,
-                                    modifier = Modifier.size(30.dp)
+                                .minimumInteractiveComponentSize()
+                                .height(36.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(
+                                    if (active) Brush.horizontalGradient(listOf(NeonCyan, NeonCyanDim))
+                                    else Brush.verticalGradient(listOf(Color(0xFF0C2038), CarbonSurface))
                                 )
-                            }
+                                .border(
+                                    0.8.dp,
+                                    if (active) NeonCyan else ElectricBlue.copy(alpha = 0.25f),
+                                    RoundedCornerShape(50)
+                                )
+                                .clickable { filterIndex = idx }
+                                .padding(horizontal = 16.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
                             Text(
-                                text = "Belum ada game terdeteksi",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = TextPrimary
-                            )
-                            Text(
-                                text = "Tekan ADD untuk memilih game atau aplikasi dan membuat profil performa khusus.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = TextSecondary
+                                text = label,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                color = if (active) ObsidianBlack else TextSecondary
                             )
                         }
+                    }
+                }
+            }
+
+            if (filteredProfiles.isEmpty() && filterIndex != 0) {
+                item {
+                    CyberCard(cornerRadius = 22.dp) {
+                        Text(
+                            text = "Belum ada game pada filter ini.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary
+                        )
                     }
                 }
             } else {
                 items(rows) { rowItems ->
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         rowItems.forEach { profile ->
-                            val isSelected = profile.packageName == selectedGamePackage
-                            val iconDrawable = iconMap[profile.packageName]
-                            GameShowcaseCard(
-                                profile = profile,
-                                isSelected = isSelected,
-                                iconDrawable = iconDrawable,
-                                onSelect = { onSelectGame(profile.packageName) },
-                                onEdit = { editingProfile = profile },
-                                onOpenResApi = { onOpenResApi(profile.packageName) },
-                                onRemove = { onRemoveGameProfile(profile.packageName) },
-                                onLaunch = { onLaunchGame(profile) },
-                                modifier = Modifier.weight(1f)
-                            )
+                            if (profile == null) {
+                                AddGamePosterTile(
+                                    onClick = { showAddDialog = true },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            } else {
+                                val isSelected = profile.packageName == selectedGamePackage
+                                val iconDrawable = iconMap[profile.packageName]
+                                GamePosterCard(
+                                    profile = profile,
+                                    isSelected = isSelected,
+                                    iconDrawable = iconDrawable,
+                                    onSelect = { onSelectGame(profile.packageName) },
+                                    onEdit = { editingProfile = profile },
+                                    onOpenResApi = { onOpenResApi(profile.packageName) },
+                                    onRemove = { onRemoveGameProfile(profile.packageName) },
+                                    onLaunch = { onLaunchGame(profile) },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
                         }
-                        if (rowItems.size < columns) {
+                        repeat(columns - rowItems.size) {
                             Spacer(modifier = Modifier.weight(1f))
                         }
                     }
@@ -310,7 +349,7 @@ fun GamesLibraryScreen(
                         FilterChip(
                             selected = perf == p.id,
                             onClick = { perf = p.id },
-                            label = { Text(p.title.take(12)) }
+                            label = { Text(p.title) }
                         )
                     }
                 }
@@ -413,7 +452,7 @@ fun GamesLibraryScreen(
 }
 
 @Composable
-private fun GameShowcaseCard(
+private fun GamePosterCard(
     profile: GameProfileEntity,
     isSelected: Boolean,
     iconDrawable: android.graphics.drawable.Drawable?,
@@ -424,153 +463,201 @@ private fun GameShowcaseCard(
     onLaunch: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    CyberCard(
-        borderColor = if (isSelected) NeonCyan else GlassStroke,
-        cornerRadius = 24.dp,
-        contentPadding = 14.dp,
-        onClick = onSelect,
-        modifier = modifier.testTag("game_card_${profile.packageName}")
+    val shape = RoundedCornerShape(20.dp)
+    Column(
+        modifier = modifier
+            .clip(shape)
+            .background(
+                Brush.verticalGradient(
+                    if (isSelected) listOf(Color(0xFF123659), Color(0xFF091B30))
+                    else listOf(Color(0xFF0D233B), Color(0xFF071322))
+                )
+            )
+            .border(
+                width = if (isSelected) 1.3.dp else 0.8.dp,
+                brush = Brush.verticalGradient(
+                    if (isSelected) listOf(NeonCyan, NeonCyanDim.copy(alpha = 0.35f))
+                    else listOf(ElectricBlue.copy(alpha = 0.25f), ElectricBlue.copy(alpha = 0.05f))
+                ),
+                shape = shape
+            )
+            .clickable(onClick = onSelect)
+            .padding(10.dp)
+            .testTag("game_card_${profile.packageName}"),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(52.dp)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(CarbonSurface)
-                    .border(0.7.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(16.dp)),
-                contentAlignment = Alignment.Center
-            ) {
-                if (iconDrawable != null) {
-                    val bmp = remember(profile.packageName) {
-                        runCatching { iconDrawable.toBitmap(96, 96).asImageBitmap() }.getOrNull()
-                    }
-                    if (bmp != null) {
-                        Image(
-                            bitmap = bmp,
-                            contentDescription = profile.appName,
-                            modifier = Modifier
-                                .size(46.dp)
-                                .clip(RoundedCornerShape(13.dp))
+        // Poster artwork box with icon & star badge
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(92.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(
+                    Brush.radialGradient(
+                        listOf(
+                            if (isSelected) NeonCyan.copy(alpha = 0.26f) else ElectricBlue.copy(alpha = 0.14f),
+                            Color(0xFF061222)
                         )
-                    } else {
-                        Icon(Icons.Filled.SportsEsports, contentDescription = null, tint = NeonCyan)
-                    }
-                } else {
-                    Icon(Icons.Filled.SportsEsports, contentDescription = null, tint = NeonCyan)
+                    )
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            if (iconDrawable != null) {
+                val bmp = remember(profile.packageName) {
+                    runCatching { iconDrawable.toBitmap(128, 128).asImageBitmap() }.getOrNull()
                 }
+                if (bmp != null) {
+                    Image(
+                        bitmap = bmp,
+                        contentDescription = profile.appName,
+                        modifier = Modifier
+                            .size(58.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                    )
+                } else {
+                    Icon(Icons.Filled.SportsEsports, contentDescription = null, tint = NeonCyan, modifier = Modifier.size(34.dp))
+                }
+            } else {
+                Icon(Icons.Filled.SportsEsports, contentDescription = null, tint = NeonCyan, modifier = Modifier.size(34.dp))
             }
 
-            Column(modifier = Modifier.weight(1f)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+            if (isSelected) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(6.dp)
+                        .size(22.dp)
+                        .clip(CircleShape)
+                        .background(AccentAmber),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Text(
-                        text = profile.appName,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = TextPrimary,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false)
+                    Icon(
+                        imageVector = Icons.Filled.Star,
+                        contentDescription = "Target Game",
+                        tint = ObsidianBlack,
+                        modifier = Modifier.size(13.dp)
                     )
-                    if (isSelected) {
-                        StatusPill("TARGET", ThermalGood)
-                    }
                 }
-                Text(
-                    text = profile.packageName,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = TextMuted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
             }
         }
 
-        Spacer(Modifier.height(10.dp))
+        Text(
+            text = profile.appName,
+            style = MaterialTheme.typography.titleSmall,
+            color = TextPrimary,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center
+        )
 
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
             MetaBadge(
                 text = when (profile.graphicsApi) {
-                    "VULKAN" -> "VULKAN"
-                    "GLES32" -> "GLES 3.2"
-                    else -> "API AUTO"
+                    "VULKAN" -> "VK"
+                    "GLES32" -> "GL"
+                    else -> "AUTO"
                 },
                 tint = TacticalPurple
             )
             MetaBadge(
-                text = if (profile.targetFpsCap > 0) "${profile.targetFpsCap} FPS" else "FPS AUTO",
-                tint = ElectricBlue
-            )
-            MetaBadge(
-                text = "${(profile.downscaleFactor * 100).toInt()}% RES",
-                tint = NeonCyan
-            )
-            MetaBadge(
-                text = if (profile.hudEnabled) "HUD ON" else "HUD OFF",
-                tint = TextSecondary
+                text = "${(profile.downscaleFactor * 100).toInt()}%",
+                tint = AccentEmerald
             )
         }
 
-        Spacer(Modifier.height(12.dp))
-
+        // Launch CTA
         Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(38.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(Brush.horizontalGradient(listOf(NeonCyan, NeonCyanDim)))
+                .clickable(onClick = onLaunch)
+                .testTag("launch_game_${profile.packageName}"),
+            horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(
-                    onClick = onEdit,
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.05f))
-                        .testTag("edit_game_${profile.packageName}")
-                ) {
-                    Icon(Icons.Filled.Tune, contentDescription = "Edit profile", tint = NeonCyan, modifier = Modifier.size(18.dp))
-                }
-                TextButton(
-                    onClick = onOpenResApi,
-                    modifier = Modifier.testTag("resapi_game_${profile.packageName}")
-                ) {
-                    Text("Res/API", style = MaterialTheme.typography.labelMedium, color = TacticalPurple)
-                }
-                IconButton(
-                    onClick = onRemove,
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.05f))
-                        .testTag("remove_game_${profile.packageName}")
-                ) {
-                    Icon(Icons.Filled.Delete, contentDescription = "Remove game", tint = ThermalCritical, modifier = Modifier.size(18.dp))
-                }
-            }
-            Button(
-                onClick = onLaunch,
-                shape = RoundedCornerShape(50),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = NeonCyan,
-                    contentColor = ObsidianBlack
-                ),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-                modifier = Modifier
-                    .height(48.dp)
-                    .testTag("launch_game_${profile.packageName}")
+            Icon(Icons.Filled.PlayArrow, contentDescription = "Launch", tint = ObsidianBlack, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(3.dp))
+            Text("MAIN", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = ObsidianBlack)
+        }
+
+        // Compact secondary controls (48dp touch targets preserved via IconButton)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(
+                onClick = onEdit,
+                modifier = Modifier.testTag("edit_game_${profile.packageName}")
             ) {
-                Icon(Icons.Filled.PlayArrow, contentDescription = "Launch", modifier = Modifier.size(17.dp))
-                Spacer(Modifier.width(4.dp))
-                Text("LAUNCH", fontWeight = FontWeight.Bold)
+                Icon(Icons.Filled.Tune, contentDescription = "Edit profile", tint = NeonCyan, modifier = Modifier.size(18.dp))
+            }
+            TextButton(
+                onClick = onOpenResApi,
+                contentPadding = PaddingValues(horizontal = 4.dp),
+                modifier = Modifier.testTag("resapi_game_${profile.packageName}")
+            ) {
+                Text("API", style = MaterialTheme.typography.labelSmall, color = TacticalPurple, fontWeight = FontWeight.Bold)
+            }
+            IconButton(
+                onClick = onRemove,
+                modifier = Modifier.testTag("remove_game_${profile.packageName}")
+            ) {
+                Icon(Icons.Filled.Delete, contentDescription = "Remove game", tint = ThermalCritical, modifier = Modifier.size(18.dp))
             }
         }
+    }
+}
+
+@Composable
+private fun AddGamePosterTile(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val shape = RoundedCornerShape(20.dp)
+    Column(
+        modifier = modifier
+            .height(246.dp)
+            .clip(shape)
+            .background(Color(0xFF071626))
+            .border(1.dp, ElectricBlue.copy(alpha = 0.34f), shape)
+            .clickable(onClick = onClick)
+            .padding(14.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Box(
+            modifier = Modifier
+                .size(48.dp)
+                .clip(CircleShape)
+                .background(NeonCyan.copy(alpha = 0.14f))
+                .border(0.9.dp, NeonCyan.copy(alpha = 0.50f), CircleShape),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(Icons.Filled.Add, contentDescription = "Tambah Game", tint = NeonCyan, modifier = Modifier.size(24.dp))
+        }
+        Spacer(Modifier.height(10.dp))
+        Text(
+            text = "Tambah Game",
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.SemiBold,
+            color = TextPrimary,
+            textAlign = TextAlign.Center
+        )
+        Spacer(Modifier.height(2.dp))
+        Text(
+            text = "Buat profil baru",
+            style = MaterialTheme.typography.labelSmall,
+            color = TextMuted,
+            textAlign = TextAlign.Center
+        )
     }
 }
 
@@ -579,9 +666,9 @@ private fun MetaBadge(text: String, tint: Color = TextSecondary) {
     Box(
         modifier = Modifier
             .clip(RoundedCornerShape(50))
-            .background(tint.copy(alpha = 0.12f))
-            .border(0.6.dp, tint.copy(alpha = 0.25f), RoundedCornerShape(50))
-            .padding(horizontal = 9.dp, vertical = 4.dp)
+            .background(tint.copy(alpha = 0.14f))
+            .border(0.6.dp, tint.copy(alpha = 0.28f), RoundedCornerShape(50))
+            .padding(horizontal = 8.dp, vertical = 3.dp)
     ) {
         Text(
             text = text,

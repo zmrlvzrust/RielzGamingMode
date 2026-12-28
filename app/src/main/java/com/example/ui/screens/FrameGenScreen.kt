@@ -138,9 +138,18 @@ fun FrameGenScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(156.dp)
+                        .height(160.dp)
                         .clip(RoundedCornerShape(24.dp))
-                        .border(0.9.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(24.dp))
+                        .border(
+                            1.1.dp,
+                            Brush.verticalGradient(
+                                listOf(
+                                    (if (labActive) TacticalPurple else NeonCyan).copy(alpha = 0.68f),
+                                    Color.White.copy(alpha = 0.08f)
+                                )
+                            ),
+                            RoundedCornerShape(24.dp)
+                        )
                 ) {
                     AsyncImage(
                         model = R.drawable.img_framegen_banner_1798381649674,
@@ -170,7 +179,7 @@ fun FrameGenScreen(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             StatusPill(
-                                label = if (fgSettings.recordSafeEnabled) "RECORD & LIVE SAFE" else "LAB MODE",
+                                label = "SIMULASI & PROBE",
                                 color = ThermalGood,
                                 icon = Icons.Filled.Videocam
                             )
@@ -178,13 +187,13 @@ fun FrameGenScreen(
                         }
                         Column {
                             Text(
-                                "FrameGen (RecordSafe)",
+                                "FrameGen Preview (Simulasi)",
                                 style = MaterialTheme.typography.titleLarge,
                                 fontWeight = FontWeight.Bold,
                                 color = TextPrimary
                             )
                             Text(
-                                "Lab Flow & Shader aman untuk rekam layar & TikTok Live",
+                                "Cek kompatibilitas GPU asli & simulasi jeda interpolasi",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = TextSecondary
                             )
@@ -205,7 +214,7 @@ fun FrameGenScreen(
                     }
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        "Injeksi frame paksa ke binary game pihak ketiga tidak diizinkan Android non-root (dan berisiko anti-cheat). FrameGen di sini berjalan aman sebagai Lab Optical-Flow & Shader RecordSafe yang tidak memodifikasi game.",
+                        "Android non-root melarang injeksi frame ke game pihak ketiga (dan berisiko anti-cheat). Manfaat asli di layar ini adalah Probe Kompatibilitas GPU/Vulkan/RAM perangkatmu, sedangkan grafik multiplier & slider hanya simulasi visual efek lag/ghosting.",
                         style = MaterialTheme.typography.bodySmall,
                         color = TextSecondary
                     )
@@ -248,20 +257,11 @@ fun FrameGenScreen(
                     Spacer(Modifier.height(4.dp))
                     Text(selectedBackend.description, style = MaterialTheme.typography.labelSmall, color = TextMuted)
                     Spacer(Modifier.height(8.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("RecordSafe Guard (TikTok Live / Record)", style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
-                            Text("Matikan flag DRM/hook sensitif agar aman direkam", style = MaterialTheme.typography.labelSmall, color = TextMuted)
-                        }
-                        Switch(
-                            checked = fgSettings.recordSafeEnabled,
-                            onCheckedChange = { onUpdateSettings(fgSettings.copy(recordSafeEnabled = it)) }
-                        )
-                    }
+                    Text(
+                        "Aman direkam & live: layar ini tidak memasang hook, overlay DRM, atau modifikasi binary game apa pun.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ThermalGood
+                    )
                 }
             }
 
@@ -352,7 +352,19 @@ fun FrameGenScreen(
                                     )
                                 },
                                 label = { Text(p.label) },
-                                shape = RoundedCornerShape(50)
+                                shape = RoundedCornerShape(12.dp),
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = NeonCyan.copy(alpha = 0.18f),
+                                    selectedLabelColor = NeonCyan,
+                                    containerColor = CarbonSurface,
+                                    labelColor = TextSecondary
+                                ),
+                                border = FilterChipDefaults.filterChipBorder(
+                                    enabled = true,
+                                    selected = selected,
+                                    borderColor = GlassStroke,
+                                    selectedBorderColor = NeonCyan.copy(alpha = 0.60f)
+                                )
                             )
                         }
                     }

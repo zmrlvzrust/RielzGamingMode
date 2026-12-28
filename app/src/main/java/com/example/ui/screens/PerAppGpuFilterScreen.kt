@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -14,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.Check
@@ -123,6 +125,8 @@ fun PerAppGpuFilterScreen(
                     Box {
                         OutlinedButton(
                             onClick = { dropdownExpanded = true },
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(0.9.dp, NeonCyan.copy(alpha = 0.45f)),
                             modifier = Modifier.fillMaxWidth().height(48.dp).testTag("gpu_apk_picker_button")
                         ) {
                             Text(
@@ -162,8 +166,8 @@ fun PerAppGpuFilterScreen(
                 CyberCard {
                     SectionHeader(
                         title = "Pengaturan GPU per APK",
-                        subtitle = "Penyaringan Anisotropik & Filter Tekstur",
-                        trailing = { StatusPill("DRIVER DEPENDENT", ThermalWarm) }
+                        subtitle = "Catatan Profil Lokal (tidak diinjeksi ke shader game)",
+                        trailing = { StatusPill("PROFIL LOKAL", ThermalWarm) }
                     )
                     Spacer(Modifier.height(8.dp))
                     Text("Penyaringan Anisotropik (Anisotropic Filtering)", style = MaterialTheme.typography.labelLarge, color = TextPrimary)
@@ -274,10 +278,24 @@ fun PerAppGpuFilterScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         scaleQuick.forEach { sc ->
+                            val selected = kotlin.math.abs(downscale - sc) < 0.03f
                             FilterChip(
-                                selected = kotlin.math.abs(downscale - sc) < 0.03f,
+                                selected = selected,
                                 onClick = { downscale = sc },
-                                label = { Text("${(sc * 100).toInt()}%") }
+                                label = { Text("${(sc * 100).toInt()}%") },
+                                shape = RoundedCornerShape(12.dp),
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = NeonCyan.copy(alpha = 0.20f),
+                                    selectedLabelColor = NeonCyan,
+                                    containerColor = CarbonSurface,
+                                    labelColor = TextSecondary
+                                ),
+                                border = FilterChipDefaults.filterChipBorder(
+                                    enabled = true,
+                                    selected = selected,
+                                    borderColor = GlassStroke,
+                                    selectedBorderColor = NeonCyan.copy(alpha = 0.65f)
+                                )
                             )
                         }
                     }
@@ -290,10 +308,24 @@ fun PerAppGpuFilterScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         fpsCaps.forEach { (fps, label) ->
+                            val selected = targetFps == fps
                             FilterChip(
-                                selected = targetFps == fps,
+                                selected = selected,
                                 onClick = { targetFps = fps },
-                                label = { Text(label) }
+                                label = { Text(label) },
+                                shape = RoundedCornerShape(12.dp),
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = NeonCyan.copy(alpha = 0.20f),
+                                    selectedLabelColor = NeonCyan,
+                                    containerColor = CarbonSurface,
+                                    labelColor = TextSecondary
+                                ),
+                                border = FilterChipDefaults.filterChipBorder(
+                                    enabled = true,
+                                    selected = selected,
+                                    borderColor = GlassStroke,
+                                    selectedBorderColor = NeonCyan.copy(alpha = 0.65f)
+                                )
                             )
                         }
                     }

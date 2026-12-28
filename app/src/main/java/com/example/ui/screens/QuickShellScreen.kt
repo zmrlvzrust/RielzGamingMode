@@ -46,6 +46,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
@@ -214,8 +215,18 @@ fun QuickShellScreen(
                         .minimumInteractiveComponentSize()
                         .height(38.dp)
                         .clip(RoundedCornerShape(50))
-                        .background(CarbonSurface.copy(alpha = 0.85f))
-                        .border(1.dp, NeonCyan.copy(alpha = 0.35f), RoundedCornerShape(50))
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(Color(0xFF0E2A47), CarbonSurface.copy(alpha = 0.92f))
+                            )
+                        )
+                        .border(
+                            0.85.dp,
+                            Brush.verticalGradient(
+                                listOf(NeonCyan.copy(alpha = 0.55f), NeonCyan.copy(alpha = 0.16f))
+                            ),
+                            RoundedCornerShape(50)
+                        )
                         .clickable {
                             commandInput = cmd
                             onExecute(cmd)
@@ -250,17 +261,27 @@ fun QuickShellScreen(
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(64.dp)
-                            .clip(CircleShape)
-                            .background(ElectricBlue.copy(alpha = 0.22f))
-                            .border(1.dp, NeonCyan.copy(alpha = 0.5f), CircleShape),
+                            .size(72.dp)
+                            .clip(RoundedCornerShape(22.dp))
+                            .background(
+                                Brush.linearGradient(
+                                    listOf(NeonCyan.copy(alpha = 0.24f), ElectricBlue.copy(alpha = 0.10f))
+                                )
+                            )
+                            .border(
+                                1.dp,
+                                Brush.verticalGradient(
+                                    listOf(NeonCyan.copy(alpha = 0.72f), NeonCyan.copy(alpha = 0.20f))
+                                ),
+                                RoundedCornerShape(22.dp)
+                            ),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             Icons.Filled.Terminal,
                             contentDescription = "Terminal QuickShell",
                             tint = NeonCyan,
-                            modifier = Modifier.size(30.dp)
+                            modifier = Modifier.size(32.dp)
                         )
                     }
                     Text(
@@ -318,9 +339,10 @@ fun QuickShellScreen(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(ObsidianBlack.copy(alpha = 0.72f))
-                                .padding(10.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(ObsidianBlack.copy(alpha = 0.80f))
+                                .border(0.6.dp, Color.White.copy(alpha = 0.06f), RoundedCornerShape(12.dp))
+                                .padding(11.dp)
                         ) {
                             Text(
                                 text = entry.output,

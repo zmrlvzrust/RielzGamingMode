@@ -1,6 +1,9 @@
 package com.example.ui.screens.engine
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
@@ -35,11 +38,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.core.telemetry.TelemetryHistory
 import com.example.core.telemetry.TelemetrySnapshot
 import com.example.data.db.GameProfileEntity
@@ -123,42 +132,44 @@ fun EngineLiveBenchTab(
 
             Spacer(Modifier.height(10.dp))
 
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                MetricTile(
-                    label = "FPS Live",
-                    value = telemetry.measuredAppFps?.let { it.toInt().toString() } ?: "N/A",
-                    unit = if (telemetry.measuredAppFps != null) "fps" else "",
-                    badge = if (telemetry.onePercentLowFps != null) "1%L ${telemetry.onePercentLowFps.toInt()}" else "REAL",
-                    accent = NeonCyan,
-                    modifier = Modifier.weight(1f)
-                )
-                MetricTile(
-                    label = "Suhu",
-                    value = "%.1f".format(telemetry.batteryTempC),
-                    unit = "°C",
-                    badge = telemetry.thermalLevel.label.uppercase(),
-                    accent = thermalColor,
-                    modifier = Modifier.weight(1f)
-                )
-            }
+            // Dramatic Ocean Blue FPS Ring Gauge (Ref #7 style)
+            OceanFpsRingGauge(
+                fps = telemetry.measuredAppFps,
+                onePercentLow = telemetry.onePercentLowFps,
+                tempC = telemetry.batteryTempC,
+                thermalLabel = telemetry.thermalLevel.label,
+                thermalColor = thermalColor
+            )
 
-            AnimatedVisibility(visible = liveRecording.isRecording) {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Spacer(Modifier.height(8.dp))
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(Color.White.copy(alpha = 0.04f))
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        StatMini("AVG", liveRecording.avgFps?.toInt()?.toString() ?: "N/A", NeonCyan)
-                        StatMini("MIN", liveRecording.minFps?.toInt()?.toString() ?: "N/A", ThermalWarm)
-                        StatMini("MAX", liveRecording.maxFps?.toInt()?.toString() ?: "N/A", ThermalGood)
-                        StatMini("SAMPEL", "${liveRecording.sampleCount}", ElectricBlue)
-                    }
-                }
+            Spacer(Modifier.height(10.dp))
+
+            // 3 Mini AVG / MIN / MAX cards (always visible when recording or from latest session)
+            val latestSession = sessions.firstOrNull()
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OceanMiniStatCard(
+                    label = "RATA-RATA",
+                    value = (if (liveRecording.isRecording) liveRecording.avgFps else latestSession?.avgFps)?.toInt()?.toString() ?: "--",
+                    unit = "FPS",
+                    color = NeonCyan,
+                    modifier = Modifier.weight(1f)
+                )
+                OceanMiniStatCard(
+                    label = "MINIMUM",
+                    value = (if (liveRecording.isRecording) liveRecording.minFps else latestSession?.minFps)?.toInt()?.toString() ?: "--",
+                    unit = "FPS",
+                    color = ThermalWarm,
+                    modifier = Modifier.weight(1f)
+                )
+                OceanMiniStatCard(
+                    label = "MAKSIMUM",
+                    value = (if (liveRecording.isRecording) liveRecording.maxFps else latestSession?.maxFps)?.toInt()?.toString() ?: "--",
+                    unit = "FPS",
+                    color = ThermalGood,
+                    modifier = Modifier.weight(1f)
+                )
             }
 
             Spacer(Modifier.height(10.dp))
@@ -298,6 +309,127 @@ fun EngineLiveBenchTab(
             ) {
                 Text("Hapus Semua Riwayat", color = ThermalCritical)
             }
+        }
+    }
+}
+
+@Composable
+private fun OceanFpsRingGauge(
+    fps: Float?,
+    onePercentLow: Float?,
+    tempC: Float,
+    thermalLabel: String,
+    thermalColor: Color
+) {
+    val targetProgress = ((fps ?: 0f) / 120f).coerceIn(0f, 1f)
+    val animatedProgress by animateFloatAsState(
+        targetValue = targetProgress,
+        animationSpec = spring(dampingRatio = 0.80f, stiffness = 95f),
+        label = "fpsRing"
+    )
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(196.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Canvas(modifier = Modifier.size(182.dp)) {
+            val stroke = 13.dp.toPx()
+            val inset = stroke / 2f + 4.dp.toPx()
+            val arcSize = Size(size.width - inset * 2f, size.height - inset * 2f)
+            val startAngle = 140f
+            val sweepTotal = 260f
+
+            // Outer whisper glow halo
+            drawArc(
+                color = NeonCyan.copy(alpha = 0.12f),
+                startAngle = startAngle,
+                sweepAngle = sweepTotal,
+                useCenter = false,
+                topLeft = Offset(inset, inset),
+                size = arcSize,
+                style = Stroke(width = stroke + 10.dp.toPx(), cap = StrokeCap.Round)
+            )
+            // Track arc
+            drawArc(
+                color = Color(0xFF0F2B49),
+                startAngle = startAngle,
+                sweepAngle = sweepTotal,
+                useCenter = false,
+                topLeft = Offset(inset, inset),
+                size = arcSize,
+                style = Stroke(width = stroke, cap = StrokeCap.Round)
+            )
+            // Active luminous Ocean-Blue -> Aqua sweep arc
+            if (fps != null && animatedProgress > 0.01f) {
+                drawArc(
+                    brush = Brush.sweepGradient(
+                        colors = listOf(
+                            Color(0xFF0284C7),
+                            NeonCyan,
+                            ThermalGood,
+                            Color(0xFF818CF8),
+                            Color(0xFF0284C7)
+                        )
+                    ),
+                    startAngle = startAngle,
+                    sweepAngle = sweepTotal * animatedProgress,
+                    useCenter = false,
+                    topLeft = Offset(inset, inset),
+                    size = arcSize,
+                    style = Stroke(width = stroke, cap = StrokeCap.Round)
+                )
+            }
+        }
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(
+                text = fps?.toInt()?.toString() ?: "--",
+                style = MaterialTheme.typography.displayLarge.copy(
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 46.sp
+                ),
+                color = TextPrimary
+            )
+            Text(
+                text = "FPS",
+                style = MaterialTheme.typography.labelLarge,
+                color = NeonCyan,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 1.6.sp
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = if (onePercentLow != null) "1%L ${onePercentLow.toInt()} • ${"%.1f".format(tempC)}°C"
+                else "${"%.1f".format(tempC)}°C • $thermalLabel",
+                style = MaterialTheme.typography.labelSmall,
+                color = thermalColor,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+    }
+}
+
+@Composable
+private fun OceanMiniStatCard(
+    label: String,
+    value: String,
+    unit: String,
+    color: Color,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(Color(0xFF0A1E34))
+            .border(0.8.dp, color.copy(alpha = 0.28f), RoundedCornerShape(14.dp))
+            .padding(vertical = 10.dp, horizontal = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        Text(label, style = MaterialTheme.typography.labelSmall, color = TextMuted, maxLines = 1)
+        Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(value, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = color)
+            Text(unit, style = MaterialTheme.typography.labelSmall, color = TextSecondary, modifier = Modifier.padding(bottom = 1.dp))
         }
     }
 }

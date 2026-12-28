@@ -19,33 +19,33 @@ enum class PerformancePreset(
     BATTERY_SAVER(
         id = "BATTERY_SAVER",
         title = "Battery Saver",
-        tagline = "Efficiency & cool temps",
-        actionsDescription = "Sets 2s monitoring interval, prioritizes battery Game Mode (Android 12+ via Shizuku), lowers unnecessary polling overhead.",
+        tagline = "Hemat daya & suhu adem",
+        actionsDescription = "Polling hemat 2s, Game Mode 'battery' (Android 12+ Shizuku), batas refresh rate 60Hz bila didukung (auto-restore saat berhenti), tanpa force-stop agresif.",
         targetMonitorIntervalMs = 2000L,
         gameModeName = "battery"
     ),
     BALANCED(
         id = "BALANCED",
         title = "Balanced",
-        tagline = "Stability & thermals",
-        actionsDescription = "1s telemetry polling, standard Game Mode, gentle background process trim suggestions.",
-        targetMonitorIntervalMs = 1000L,
+        tagline = "Stabil & suhu terjaga",
+        actionsDescription = "Polling ringan 1.2s, Game Mode 'standard', pembersihan background ringan (non-destruktif) tanpa force-stop keras.",
+        targetMonitorIntervalMs = 1200L,
         gameModeName = "standard"
     ),
     PERFORMANCE(
         id = "PERFORMANCE",
         title = "Performance",
-        tagline = "Smooth gaming focus",
-        actionsDescription = "750ms HUD polling, requests performance Game Mode (Android 12+ via Shizuku), trims non-protected background apps safely.",
-        targetMonitorIntervalMs = 750L,
+        tagline = "Fokus FPS stabil & ringan",
+        actionsDescription = "Polling ringan 1s (tidak berebut CPU dengan game), Game Mode 'performance', dan trim aman hingga 6 aplikasi background.",
+        targetMonitorIntervalMs = 1000L,
         gameModeName = "performance"
     ),
     EXTREME_PERFORMANCE(
         id = "EXTREME_PERFORMANCE",
         title = "Extreme",
-        tagline = "All safe non-root tweaks",
-        actionsDescription = "500ms telemetry polling, requests performance Game Mode + safe background trim via Shizuku, thermal-aware warnings remain strictly enabled.",
-        targetMonitorIntervalMs = 500L,
+        tagline = "Semua tweak aman non-root",
+        actionsDescription = "Polling ringan 1s, Game Mode 'performance', trim penuh semua aplikasi background non-prioritas + pm trim-caches 999G (Shizuku). Peringatan suhu tetap aktif.",
+        targetMonitorIntervalMs = 1000L,
         gameModeName = "performance"
     );
 
@@ -275,39 +275,126 @@ class OptimizationEngine(
             }
         }
 
-        // 4. Safe background trim for Performance/Extreme presets
-        if (preset == PerformancePreset.PERFORMANCE || preset == PerformancePreset.EXTREME_PERFORMANCE) {
-            val candidates = gamesManager.getRecentBackgroundCandidates(protectedPackages)
-            if (candidates.isEmpty()) {
-                items += OptimizationReportItem(
-                    title = "Background RAM Trim",
-                    detail = if (!gamesManager.hasUsageStatsPermission()) {
-                        "Grant Usage Access in Settings to discover idle background apps."
+        // 4. Preset-specific safe system actions
+        when (preset) {
+            PerformancePreset.BATTERY_SAVER -> {
+                if (shizukuReady) {
+                    val currentPeakRaw = shizukuBridge.getPeakRefreshRate()?.trim().orEmpty()
+                    val currentPeak = currentPeakRaw.toFloatOrNull()
+                    if (currentPeak == null || currentPeak > 61f) {
+                        val orig = currentPeakRaw.ifBlank { "null" }
+                        val rrRes = shizukuBridge.setPeakRefreshRate(60f)
+                        if (rrRes.isSuccess) {
+                            repository.saveSnapshot(
+                                RestoreSnapshotEntity(
+                                    key = "peak_refresh_rate",
+                                    label = "Peak Refresh Rate (Battery Saver)",
+                                    originalValue = orig,
+                                    appliedValue = "60.0"
+                                )
+                            )
+                            items += OptimizationReportItem(
+                                title = "Refresh Rate 60Hz",
+                                detail = "Dibatasi sementara ke 60Hz untuk menghemat daya & suhu (pulih otomatis saat berhenti).",
+                                succeeded = true,
+                                requiresShizuku = true
+                            )
+                        } else {
+                            items += OptimizationReportItem(
+                                title = "Refresh Rate 60Hz",
+                                detail = "Tidak diterapkan: ${rrRes.exceptionOrNull()?.message ?: "diabaikan sistem"}",
+                                succeeded = false,
+                                requiresShizuku = true
+                            )
+                        }
                     } else {
-                        "No idle non-protected background apps found."
-                    },
-                    succeeded = false
-                )
-            } else {
-                var stopped = 0
-                candidates.take(6).forEach { pkg ->
-                    val ok = if (shizukuReady) {
-                        shizukuBridge.forceStopBackgroundApp(pkg).isSuccess
-                    } else {
+                        items += OptimizationReportItem(
+                            title = "Refresh Rate 60Hz",
+                            detail = "Layar sudah berjalan di ${currentPeak.toInt()}Hz (hemat daya).",
+                            succeeded = true
+                        )
+                    }
+                }
+            }
+
+            PerformancePreset.BALANCED -> {
+                val candidates = gamesManager.getRecentBackgroundCandidates(protectedPackages)
+                if (candidates.isNotEmpty()) {
+                    var trimmed = 0
+                    candidates.take(3).forEach { pkg ->
                         try {
                             activityManager.killBackgroundProcesses(pkg)
-                            true
+                            trimmed++
                         } catch (_: Throwable) {
-                            false
+                            // Ignore individual restriction
                         }
                     }
-                    if (ok) stopped++
+                    items += OptimizationReportItem(
+                        title = "Gentle RAM Trim",
+                        detail = "Membersihkan proses idle ringan ($trimmed aplikasi, tanpa force-stop keras).",
+                        succeeded = trimmed > 0
+                    )
                 }
-                items += OptimizationReportItem(
-                    title = "Safe RAM Trim",
-                    detail = "Trimmed $stopped idle non-protected app(s) (${if (shizukuReady) "Shizuku force-stop" else "killBackgroundProcesses"})",
-                    succeeded = stopped > 0
-                )
+            }
+
+            PerformancePreset.PERFORMANCE, PerformancePreset.EXTREME_PERFORMANCE -> {
+                val maxTrimCount = if (preset == PerformancePreset.EXTREME_PERFORMANCE) 12 else 6
+                val candidates = gamesManager.getRecentBackgroundCandidates(protectedPackages)
+                if (candidates.isEmpty()) {
+                    items += OptimizationReportItem(
+                        title = "Background RAM Trim",
+                        detail = if (!gamesManager.hasUsageStatsPermission()) {
+                            "Izinkan Usage Access di Pengaturan untuk mendeteksi aplikasi background."
+                        } else {
+                            "Tidak ada aplikasi background non-prioritas yang idle."
+                        },
+                        succeeded = false
+                    )
+                } else {
+                    var stopped = 0
+                    candidates.take(maxTrimCount).forEach { pkg ->
+                        val ok = if (shizukuReady) {
+                            shizukuBridge.forceStopBackgroundApp(pkg).isSuccess
+                        } else {
+                            try {
+                                activityManager.killBackgroundProcesses(pkg)
+                                true
+                            } catch (_: Throwable) {
+                                false
+                            }
+                        }
+                        if (ok) stopped++
+                    }
+                    items += OptimizationReportItem(
+                        title = if (preset == PerformancePreset.EXTREME_PERFORMANCE) "Extreme RAM Trim" else "Safe RAM Trim",
+                        detail = "Membersihkan $stopped/$maxTrimCount maks. aplikasi idle (${if (shizukuReady) "Shizuku force-stop" else "killBackgroundProcesses"}).",
+                        succeeded = stopped > 0
+                    )
+                }
+
+                // Extreme preset also runs safe pm trim-caches 999G via Shizuku
+                if (preset == PerformancePreset.EXTREME_PERFORMANCE) {
+                    if (shizukuReady) {
+                        val trimRes = shizukuBridge.trimAppCaches()
+                        items += OptimizationReportItem(
+                            title = "Cache Trim (999G & sync)",
+                            detail = if (trimRes.isSuccess) {
+                                "Cache aplikasi sampah dibersihkan via Shizuku (drop_caches kernel tetap butuh root)."
+                            } else {
+                                "Gagal trim cache: ${trimRes.exceptionOrNull()?.message ?: "unknown"}"
+                            },
+                            succeeded = trimRes.isSuccess,
+                            requiresShizuku = true
+                        )
+                    } else {
+                        items += OptimizationReportItem(
+                            title = "Cache Trim (999G & sync)",
+                            detail = "Dilewati — hubungkan Shizuku untuk menjalankan pm trim-caches 999G.",
+                            succeeded = false,
+                            requiresShizuku = true
+                        )
+                    }
+                }
             }
         }
 

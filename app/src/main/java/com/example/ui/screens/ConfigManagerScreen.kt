@@ -31,6 +31,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
@@ -39,12 +40,12 @@ import androidx.compose.material.icons.filled.EditLocationAlt
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -57,8 +58,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -87,15 +88,17 @@ import com.example.core.config.EngineConfigCatalog
 import com.example.core.config.GameConfigTarget
 import com.example.core.config.GraphicPatchItem
 import com.example.core.device.DeviceInfoSnapshot
+import com.example.data.db.GameProfileEntity
 import com.example.ui.components.AccentSectionBanner
 import com.example.ui.components.CyberCard
 import com.example.ui.components.NeonActionButton
 import com.example.ui.components.ShizukuRequiredBanner
 import com.example.ui.components.StatusPill
-import com.example.data.db.GameProfileEntity
 import com.example.ui.theme.AccentAmber
+import com.example.ui.theme.AccentCoral
 import com.example.ui.theme.AccentEmerald
 import com.example.ui.theme.AccentIris
+import com.example.ui.theme.AccentTeal
 import com.example.ui.theme.CarbonSurface
 import com.example.ui.theme.ElectricBlue
 import com.example.ui.theme.ElevatedCarbon
@@ -121,6 +124,7 @@ fun ConfigManagerScreen(
     activeConfigText: String,
     configStatusLog: String,
     configBusy: Boolean,
+    appliedPresetId: String?,
     onSelectTarget: (String) -> Unit,
     onScanGamePaths: (String, String) -> Unit,
     onSaveCustomTarget: (String, String, String, String) -> Unit,
@@ -128,7 +132,7 @@ fun ConfigManagerScreen(
     onLoadFile: (GameConfigTarget, ConfigFileType) -> Unit,
     onSaveFile: (GameConfigTarget, ConfigFileType, String, Boolean) -> Unit,
     onDeleteFile: (GameConfigTarget, ConfigFileType) -> Unit,
-    onApplyPreset: (GameConfigTarget, ConfigPreset, Boolean) -> Unit,
+    onApplyPreset: (GameConfigTarget, ConfigPreset) -> Unit,
     onApplyPatches: (GameConfigTarget, List<GraphicPatchItem>) -> Unit,
     onImportZipUri: (Uri, GameConfigTarget) -> Unit,
     onCopiedMessage: (String) -> Unit,
@@ -139,7 +143,6 @@ fun ConfigManagerScreen(
     var targetMenuOpen by remember { mutableStateOf(false) }
     var scanMenuOpen by remember { mutableStateOf(false) }
     var showCustomPathDialog by remember { mutableStateOf(false) }
-    var spoofAdreno825 by remember { mutableStateOf(false) }
     var activeFileType by remember { mutableStateOf(ConfigFileType.ENGINE) }
 
     val selectedPatches = remember {
@@ -156,6 +159,10 @@ fun ConfigManagerScreen(
     val analysis = remember(deviceInfo, batteryTempC) {
         EngineConfigCatalog.analyzeDevice(deviceInfo, batteryTempC)
     }
+    val recommendedPreset = remember(analysis.recommendedPresetId) {
+        EngineConfigCatalog.presets.firstOrNull { it.id == analysis.recommendedPresetId }
+            ?: EngineConfigCatalog.presets[1]
+    }
 
     val zipPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -163,7 +170,7 @@ fun ConfigManagerScreen(
         if (uri != null) onImportZipUri(uri, target)
     }
 
-    val subTabs = listOf("Preset Siap Pakai", "Editor INI Game", "Patch Grafis")
+    val subTabs = listOf("Preset Config", "Editor 3 INI", "Patch Grafis")
 
     Column(modifier = Modifier.fillMaxSize()) {
         // Glass Pill Segmented Tab Header
@@ -172,8 +179,8 @@ fun ConfigManagerScreen(
                 .fillMaxWidth()
                 .padding(horizontal = 14.dp, vertical = 10.dp)
                 .clip(RoundedCornerShape(50))
-                .background(CarbonSurface.copy(alpha = 0.86f))
-                .border(1.dp, GlassStroke, RoundedCornerShape(50))
+                .background(CarbonSurface.copy(alpha = 0.88f))
+                .border(0.8.dp, GlassStroke, RoundedCornerShape(50))
                 .padding(4.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
@@ -186,7 +193,7 @@ fun ConfigManagerScreen(
                         .height(40.dp)
                         .clip(RoundedCornerShape(50))
                         .background(
-                            if (active) Brush.horizontalGradient(listOf(AccentEmerald.copy(alpha = 0.92f), NeonCyan.copy(alpha = 0.85f)))
+                            if (active) Brush.horizontalGradient(listOf(AccentEmerald.copy(alpha = 0.94f), NeonCyan.copy(alpha = 0.88f)))
                             else Brush.horizontalGradient(listOf(Color.Transparent, Color.Transparent))
                         )
                         .clickable { subTab = idx }
@@ -219,7 +226,7 @@ fun ConfigManagerScreen(
                     item {
                         ShizukuRequiredBanner(
                             onOpenShizuku = onOpenShizuku,
-                            message = "Menulis Engine.ini & ekstrak ZIP ke /Android/data/ membutuhkan Shizuku aktif. Tanpa Shizuku kamu tetap bisa salin manual."
+                            message = "Ganti otomatis 3 file (Engine.ini, GameUserSettings.ini, DeviceProfiles.ini) ke /Android/data/ membutuhkan Shizuku aktif. Tanpa Shizuku kamu tetap bisa salin manual."
                         )
                     }
                 }
@@ -243,7 +250,13 @@ fun ConfigManagerScreen(
                                     .height(48.dp)
                                     .testTag("config_target_picker")
                             ) {
-                                Text(target.label, color = AccentEmerald, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(
+                                    target.label,
+                                    color = AccentEmerald,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                             DropdownMenu(expanded = targetMenuOpen, onDismissRequest = { targetMenuOpen = false }) {
                                 configTargets.forEach { t ->
@@ -269,11 +282,11 @@ fun ConfigManagerScreen(
                                     onClick = { scanMenuOpen = true },
                                     enabled = gameProfiles.isNotEmpty() && !configBusy,
                                     shape = RoundedCornerShape(14.dp),
-                                    modifier = Modifier.fillMaxWidth().height(46.dp).testTag("config_autoscan_button")
+                                    modifier = Modifier.fillMaxWidth().height(48.dp).testTag("config_autoscan_button")
                                 ) {
                                     Icon(Icons.Filled.FolderOpen, contentDescription = null, tint = AccentAmber, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(6.dp))
-                                    Text(if (shizukuReady) "Auto-Scan Game" else "Scan (Shizuku)", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(if (shizukuReady) "Auto-Scan" else "Scan (Shizuku)", maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                                 DropdownMenu(expanded = scanMenuOpen, onDismissRequest = { scanMenuOpen = false }) {
                                     gameProfiles.forEach { gp ->
@@ -295,7 +308,7 @@ fun ConfigManagerScreen(
                             OutlinedButton(
                                 onClick = { showCustomPathDialog = true },
                                 shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier.weight(1f).height(46.dp).testTag("config_custom_path_button")
+                                modifier = Modifier.weight(1f).height(48.dp).testTag("config_custom_path_button")
                             ) {
                                 Icon(Icons.Filled.EditLocationAlt, contentDescription = null, tint = AccentIris, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
@@ -316,70 +329,140 @@ fun ConfigManagerScreen(
 
                 when (tab) {
                     0 -> {
-                        // Spec Analysis Card
+                        // Hero Smart Spec Recommendation Card
                         item {
-                            CyberCard(
-                                cornerRadius = 22.dp,
-                                borderColor = if (analysis.isHot) ThermalWarm else NeonCyan.copy(alpha = 0.55f)
-                            ) {
-                                AccentSectionBanner(
-                                    title = "ANALISIS SPESIFIKASI OTOMATIS",
-                                    subtitle = "${analysis.socTierLabel} • ${"%.1f".format(batteryTempC)}°C",
-                                    icon = Icons.Filled.AutoAwesome,
-                                    accent = if (analysis.isHot) ThermalWarm else NeonCyan
-                                )
-                                Spacer(Modifier.height(8.dp))
-                                Text(
-                                    text = analysis.recommendedSummary,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = TextPrimary
-                                )
-                                Spacer(Modifier.height(8.dp))
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(14.dp))
-                                        .background(Color.White.copy(alpha = 0.04f))
-                                        .border(0.8.dp, GlassStroke, RoundedCornerShape(14.dp))
-                                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                                        Text(
-                                            text = if (spoofAdreno825) "Mode Spoof: Adreno 825 (dp.Override)" else "Mode Bersih: No Spoof Device",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = if (spoofAdreno825) ThermalWarm else ThermalGood
+                            val recAccent = if (analysis.isHot) ThermalWarm else NeonCyan
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(24.dp))
+                                    .background(
+                                        Brush.linearGradient(
+                                            listOf(
+                                                recAccent.copy(alpha = 0.14f),
+                                                CarbonSurface.copy(alpha = 0.96f),
+                                                AccentIris.copy(alpha = 0.10f)
+                                            )
                                         )
+                                    )
+                                    .border(
+                                        1.dp,
+                                        Brush.linearGradient(
+                                            listOf(recAccent.copy(alpha = 0.55f), AccentIris.copy(alpha = 0.35f))
+                                        ),
+                                        RoundedCornerShape(24.dp)
+                                    )
+                                    .padding(16.dp)
+                            ) {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(34.dp)
+                                                    .clip(RoundedCornerShape(11.dp))
+                                                    .background(recAccent.copy(alpha = 0.18f))
+                                                    .border(0.8.dp, recAccent.copy(alpha = 0.5f), RoundedCornerShape(11.dp)),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Icon(Icons.Filled.AutoAwesome, contentDescription = null, tint = recAccent, modifier = Modifier.size(18.dp))
+                                            }
+                                            Column {
+                                                Text(
+                                                    "REKOMENDASI SPEK OTOMATIS",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = TextPrimary
+                                                )
+                                                Text(
+                                                    "${deviceInfo?.socHardware ?: "Perangkat"} • ${"%.1f".format(deviceInfo?.ramTotalGb ?: 0f)} GB • ${"%.1f".format(batteryTempC)}°C",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = recAccent,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
+                                        StatusPill(analysis.socTierLabel.substringBefore(" /"), recAccent)
+                                    }
+
+                                    Text(
+                                        text = analysis.recommendedSummary,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = TextPrimary
+                                    )
+                                    Text(
+                                        text = analysis.adviceNote,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = TextSecondary
+                                    )
+                                    Button(
+                                        onClick = { onApplyPreset(target, recommendedPreset) },
+                                        enabled = !configBusy,
+                                        shape = RoundedCornerShape(50),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = recAccent,
+                                            contentColor = ObsidianBlack
+                                        ),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(48.dp)
+                                            .testTag("apply_recommended_preset_button")
+                                    ) {
+                                        Icon(Icons.Filled.Bolt, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(6.dp))
                                         Text(
-                                            text = analysis.spoofAdvice,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = TextSecondary
+                                            text = if (shizukuReady) "Pasang Rekomendasi: ${recommendedPreset.title}" else "Muat Rekomendasi: ${recommendedPreset.title}",
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                     }
-                                    Switch(
-                                        checked = spoofAdreno825,
-                                        onCheckedChange = { spoofAdreno825 = it }
-                                    )
                                 }
                             }
                         }
 
-                        // 5 Vulkan-Only Presets
-                        items(EngineConfigCatalog.presets.size) { i ->
-                            val preset = EngineConfigCatalog.presets[i]
-                            val isRecommended = preset.id == analysis.recommendedPresetId
+                        // Subtle Header for 3-file preset list
+                        item {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    "DAFTAR CONFIG (3 FILE .INI)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = TextSecondary,
+                                    letterSpacing = 0.8.sp
+                                )
+                                StatusPill("Auto Backup .bak", AccentTeal)
+                            }
+                        }
+
+                        // 5 Curated 3-File Wuthering Waves Presets
+                        items(EngineConfigCatalog.presets.size) { idx ->
+                            val preset = EngineConfigCatalog.presets[idx]
+                            val accent = presetAccentFor(preset.id)
                             PresetCard(
                                 preset = preset,
-                                isRecommended = isRecommended,
-                                spoofEnabled = spoofAdreno825,
+                                accent = accent,
+                                isRecommended = preset.id == analysis.recommendedPresetId,
+                                isApplied = preset.id == appliedPresetId,
                                 busy = configBusy,
                                 shizukuReady = shizukuReady,
-                                onApply = { onApplyPreset(target, preset, spoofAdreno825) },
+                                onApply = { onApplyPreset(target, preset) },
                                 onCopy = {
-                                    val txt = EngineConfigCatalog.applySpoofFlag(preset.engineIniContent, spoofAdreno825)
-                                    clipboard.setText(AnnotatedString(txt))
+                                    clipboard.setText(AnnotatedString(preset.engineIniContent))
                                     onCopiedMessage("Engine.ini '${preset.title}' disalin!")
                                 }
                             )
@@ -387,12 +470,12 @@ fun ConfigManagerScreen(
                     }
 
                     1 -> {
-                        // Editor INI Game + SAF ZIP Import
+                        // Editor 3 INI Game + SAF ZIP Import
                         item {
                             CyberCard(cornerRadius = 22.dp, borderColor = TacticalPurple.copy(alpha = 0.55f)) {
                                 AccentSectionBanner(
                                     title = "EKSTRAK CONFIG (.ZIP)",
-                                    subtitle = "Pilih file ZIP config via Android Photo/File Picker aman (tanpa izin storage luas)",
+                                    subtitle = "Pilih file ZIP config via File Picker aman (tanpa izin storage luas)",
                                     icon = Icons.Filled.FolderZip,
                                     accent = TacticalPurple
                                 )
@@ -408,7 +491,7 @@ fun ConfigManagerScreen(
                                 ) {
                                     Icon(Icons.Filled.FolderZip, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(8.dp))
-                                    Text("Pilih & Ekstrak .ZIP ke ${target.label}")
+                                    Text("Pilih & Ekstrak .ZIP ke ${target.label}", maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                             }
                         }
@@ -416,7 +499,7 @@ fun ConfigManagerScreen(
                         item {
                             CyberCard(cornerRadius = 22.dp) {
                                 AccentSectionBanner(
-                                    title = "EDITOR INI GAME",
+                                    title = "EDITOR 3 FILE INI",
                                     subtitle = activeFileType.fileName,
                                     icon = Icons.Filled.Description
                                 )
@@ -661,72 +744,198 @@ fun ConfigManagerScreen(
     }
 }
 
+private fun presetAccentFor(id: String): Color = when (id) {
+    "wuwa_original" -> AccentEmerald
+    "balanced_hd_60" -> NeonCyan
+    "lite_boost_60" -> AccentAmber
+    "hd_sharp_60" -> AccentIris
+    "cinematic_ultra_60" -> AccentCoral
+    else -> ElectricBlue
+}
+
 @Composable
 private fun PresetCard(
     preset: ConfigPreset,
+    accent: Color,
     isRecommended: Boolean,
-    spoofEnabled: Boolean,
+    isApplied: Boolean,
     busy: Boolean,
     shizukuReady: Boolean,
     onApply: () -> Unit,
     onCopy: () -> Unit
 ) {
-    CyberCard(
-        cornerRadius = 22.dp,
-        borderColor = if (isRecommended) NeonCyan.copy(alpha = 0.72f) else GlassStroke,
-        contentPadding = 14.dp
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = preset.title,
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.Bold,
-                color = TextPrimary,
-                modifier = Modifier.weight(1f)
-            )
-            StatusPill(
-                label = if (isRecommended) "TERBAIK" else preset.badge,
-                color = if (isRecommended) ThermalGood else NeonCyan
-            )
-        }
-        Spacer(Modifier.height(4.dp))
-        Text(preset.chipHint, style = MaterialTheme.typography.labelSmall, color = ElectricBlue, fontWeight = FontWeight.Medium)
-        Spacer(Modifier.height(4.dp))
-        Text(preset.description, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
-        Spacer(Modifier.height(8.dp))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            StatusPill("${preset.targetFps} FPS", NeonCyan)
-            StatusPill("Skala ${preset.screenPercent}%", ElectricBlue)
-            StatusPill("Pool ${preset.poolSizeMb}MB", TacticalPurple)
-            StatusPill("GC ${preset.gcIntervalSec}s", ThermalGood)
-        }
-        Spacer(Modifier.height(10.dp))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(
-                onClick = onCopy,
-                shape = RoundedCornerShape(50),
-                modifier = Modifier.weight(0.9f).height(48.dp)
-            ) {
-                Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(4.dp))
-                Text("Salin INI", maxLines = 1)
-            }
-            Button(
-                onClick = onApply,
-                enabled = !busy,
-                shape = RoundedCornerShape(50),
-                colors = ButtonDefaults.buttonColors(containerColor = NeonCyan, contentColor = ObsidianBlack),
-                modifier = Modifier.weight(1.2f).height(48.dp)
-            ) {
-                Text(
-                    text = if (shizukuReady) "Terapkan${if (spoofEnabled) " +Spoof" else ""}" else "Muat Editor",
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1
+    val borderBrush = if (isApplied) {
+        Brush.linearGradient(listOf(ThermalGood.copy(alpha = 0.85f), accent.copy(alpha = 0.5f)))
+    } else if (isRecommended) {
+        Brush.linearGradient(listOf(accent.copy(alpha = 0.7f), NeonCyan.copy(alpha = 0.35f)))
+    } else {
+        Brush.linearGradient(listOf(accent.copy(alpha = 0.28f), GlassStroke))
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(24.dp))
+            .background(
+                Brush.linearGradient(
+                    listOf(
+                        accent.copy(alpha = if (isApplied) 0.14f else 0.08f),
+                        CarbonSurface.copy(alpha = 0.96f),
+                        ObsidianBlack.copy(alpha = 0.94f)
+                    )
                 )
+            )
+            .border(if (isApplied || isRecommended) 1.2.dp else 0.8.dp, borderBrush, RoundedCornerShape(24.dp))
+            .padding(16.dp)
+            .testTag("config_preset_card_${preset.id}")
+    ) {
+        Column {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                // Numbered Accent Emblem
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(accent.copy(alpha = 0.16f))
+                        .border(0.9.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(14.dp)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (preset.isOriginal) {
+                        Icon(Icons.Filled.Restore, contentDescription = null, tint = accent, modifier = Modifier.size(22.dp))
+                    } else {
+                        Text(
+                            text = preset.orderNumber,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = accent
+                        )
+                    }
+                }
+
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = preset.title,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f).padding(end = 6.dp)
+                        )
+                        StatusPill(
+                            label = when {
+                                isApplied -> "TERPASANG"
+                                isRecommended -> "TERBAIK"
+                                else -> preset.badge
+                            },
+                            color = if (isApplied) ThermalGood else accent
+                        )
+                    }
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = preset.chipHint,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = accent.copy(alpha = 0.92f),
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+            Text(
+                text = preset.description,
+                style = MaterialTheme.typography.bodySmall,
+                color = TextSecondary,
+                lineHeight = 18.sp
+            )
+
+            Spacer(Modifier.height(10.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                StatusPill("${preset.targetFps} FPS", accent)
+                StatusPill("Res ${preset.resolutionPct}%", ElectricBlue)
+                StatusPill("Tex ${preset.textureLevel}", AccentIris)
+                StatusPill("Shadow ${preset.shadowLevel}", AccentAmber)
+                StatusPill("RAM ${preset.ramHint}", AccentTeal)
+            }
+
+            Spacer(Modifier.height(10.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color.White.copy(alpha = 0.03f))
+                    .border(0.6.dp, GlassStroke, RoundedCornerShape(10.dp))
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(Icons.Filled.Description, contentDescription = null, tint = TextMuted, modifier = Modifier.size(13.dp))
+                Text(
+                    text = if (preset.isOriginal) "Engine.ini • GameUserSettings.ini • DeviceProfiles.ini (kosong)"
+                    else "Engine.ini • GameUserSettings.ini • DeviceProfiles.ini",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            Spacer(Modifier.height(12.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = onCopy,
+                    shape = RoundedCornerShape(50),
+                    modifier = Modifier.weight(0.85f).height(48.dp)
+                ) {
+                    Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text("Salin", maxLines = 1)
+                }
+                Button(
+                    onClick = onApply,
+                    enabled = !busy,
+                    shape = RoundedCornerShape(50),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (isApplied) ThermalGood else accent,
+                        contentColor = ObsidianBlack
+                    ),
+                    modifier = Modifier
+                        .weight(1.35f)
+                        .height(48.dp)
+                        .testTag("apply_preset_${preset.id}")
+                ) {
+                    if (isApplied) {
+                        Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Terpasang", fontWeight = FontWeight.Bold, maxLines = 1)
+                    } else {
+                        Text(
+                            text = when {
+                                !shizukuReady -> "Muat Editor"
+                                preset.isOriginal -> "Kembalikan Ori"
+                                else -> "Terapkan Config"
+                            },
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1
+                        )
+                    }
+                }
             }
         }
     }

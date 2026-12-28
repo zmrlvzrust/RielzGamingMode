@@ -716,7 +716,10 @@ class ShizukuBridge(private val context: Context) {
             )
             try {
                 val res = block(svc)
-                if (res.startsWith("ERROR") || res.startsWith("REJECTED") || res.startsWith("EXIT_")) {
+                if (res.startsWith("ERROR") || res.startsWith("REJECTED") ||
+                    res.startsWith("EXIT_") || res.startsWith("UNSUPPORTED") ||
+                    res.startsWith("DEPRECATED")
+                ) {
                     Result.failure(IllegalStateException(res))
                 } else {
                     Result.success(res)

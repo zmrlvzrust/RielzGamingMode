@@ -139,8 +139,18 @@ fun AppManagerScreen(
                 .fillMaxWidth()
                 .padding(horizontal = 14.dp, vertical = 10.dp)
                 .clip(RoundedCornerShape(50))
-                .background(CarbonSurface.copy(alpha = 0.86f))
-                .border(1.dp, GlassStroke, RoundedCornerShape(50))
+                .background(
+                    Brush.verticalGradient(
+                        listOf(Color(0xFF0E253F), CarbonSurface.copy(alpha = 0.94f))
+                    )
+                )
+                .border(
+                    0.85.dp,
+                    Brush.verticalGradient(
+                        listOf(Color.White.copy(alpha = 0.16f), Color.White.copy(alpha = 0.04f))
+                    ),
+                    RoundedCornerShape(50)
+                )
                 .padding(4.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
@@ -549,8 +559,18 @@ private fun DetailActionRow(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(18.dp))
-            .background(CarbonSurface.copy(alpha = 0.9f))
-            .border(1.dp, GlassStroke, RoundedCornerShape(18.dp))
+            .background(
+                Brush.verticalGradient(
+                    listOf(Color(0xFF0E253F), CarbonSurface.copy(alpha = 0.94f))
+                )
+            )
+            .border(
+                0.8.dp,
+                Brush.verticalGradient(
+                    listOf(Color.White.copy(alpha = 0.13f), Color.White.copy(alpha = 0.03f))
+                ),
+                RoundedCornerShape(18.dp)
+            )
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -560,8 +580,12 @@ private fun DetailActionRow(
             modifier = Modifier
                 .size(40.dp)
                 .clip(RoundedCornerShape(12.dp))
-                .background(accent.copy(alpha = 0.14f))
-                .border(0.8.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(12.dp)),
+                .background(
+                    Brush.linearGradient(
+                        listOf(accent.copy(alpha = 0.22f), accent.copy(alpha = 0.08f))
+                    )
+                )
+                .border(0.8.dp, accent.copy(alpha = 0.42f), RoundedCornerShape(12.dp)),
             contentAlignment = Alignment.Center
         ) {
             Icon(icon, contentDescription = title, tint = accent, modifier = Modifier.size(20.dp))

@@ -271,49 +271,116 @@ private fun HudPreviewStage(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(172.dp)
-                .clip(RoundedCornerShape(18.dp))
+                .height(186.dp)
+                .clip(RoundedCornerShape(20.dp))
                 .background(
-                    Brush.linearGradient(
-                        listOf(Color(0xFF0C1219), Color(0xFF141E2B), Color(0xFF0A0D12))
+                    Brush.radialGradient(
+                        listOf(Color(0xFF132238), Color(0xFF0B111C), Color(0xFF06090F))
                     )
                 )
-                .border(0.8.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(18.dp))
-                .padding(12.dp)
+                .border(0.9.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(20.dp))
+                .padding(14.dp)
         ) {
             Text(
                 text = "GAME VIEWPORT PREVIEW",
                 style = MaterialTheme.typography.labelSmall,
-                color = TextMuted.copy(alpha = 0.45f),
+                color = TextMuted.copy(alpha = 0.40f),
                 modifier = Modifier.align(Alignment.Center)
             )
-            val previewLines = buildList {
-                if (hudConfig.showFps) add("FPS: ${telemetry.measuredAppFps?.toInt() ?: "N/A"}")
-                if (hudConfig.showCpu) add("CPU: ${telemetry.cpuUsagePercent?.let { "${it.toInt()}%" } ?: "N/A"}")
-                if (hudConfig.showGpu) add("GPU: ${telemetry.gpuUsagePercent?.let { "${it.toInt()}%" } ?: "N/A"}")
-                if (hudConfig.showRam) add("RAM: ${"%.1f".format(telemetry.ramUsedMb / 1024f)}/${"%.0f".format(telemetry.ramTotalMb / 1024f)}G")
-                if (hudConfig.showTemp) add("TEMP: ${"%.1f".format(telemetry.batteryTempC)}°C")
-                if (hudConfig.showPower) add("PWR: ${telemetry.powerWatts?.let { "${"%.1f".format(it)}W*" } ?: "N/A"}")
+            val tempColor = when {
+                telemetry.batteryTempC >= 43f -> com.example.ui.theme.AccentCoral
+                telemetry.batteryTempC >= 39.5f -> com.example.ui.theme.AccentAmber
+                telemetry.batteryTempC >= 34f -> NeonCyan
+                else -> ThermalGood
+            }
+            val previewMetrics = buildList {
+                if (hudConfig.showFps) add("FPS" to (telemetry.measuredAppFps?.toInt()?.toString() ?: "--"))
+                if (hudConfig.showCpu) add("CPU" to (telemetry.cpuUsagePercent?.let { "${it.toInt()}%" } ?: "--"))
+                if (hudConfig.showGpu) add("GPU" to (telemetry.gpuUsagePercent?.let { "${it.toInt()}%" } ?: "--"))
+                if (hudConfig.showRam) add("RAM" to "${telemetry.ramUsagePercent.toInt()}%")
+                if (hudConfig.showTemp) add("TMP" to "${"%.0f".format(telemetry.batteryTempC)}°")
+                if (hudConfig.showPower) add("PWR" to (telemetry.powerWatts?.let { "${"%.1f".format(it)}W" } ?: "--"))
             }
             Column(
                 modifier = Modifier
                     .align(boxAlign)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(ObsidianBlack.copy(alpha = hudConfig.opacity.coerceIn(0.25f, 1f)))
-                    .border(0.8.dp, NeonCyan.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
-                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(
+                                Color(0xFF131C2D).copy(alpha = hudConfig.opacity.coerceIn(0.30f, 1f)),
+                                ObsidianBlack.copy(alpha = hudConfig.opacity.coerceIn(0.35f, 1f))
+                            )
+                        )
+                    )
+                    .border(
+                        1.dp,
+                        Brush.verticalGradient(listOf(tempColor.copy(alpha = 0.85f), NeonCyan.copy(alpha = 0.35f))),
+                        RoundedCornerShape(16.dp)
+                    )
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp)
             ) {
-                Text(
-                    text = if (hudConfig.compactMode) "ARIEL" else "ARIEL HUD",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = NeonCyan,
-                    fontWeight = FontWeight.Bold
-                )
-                Text(
-                    text = if (hudConfig.compactMode) previewLines.joinToString("  ") else previewLines.joinToString("\n"),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = TextPrimary
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Box(
+                        Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(tempColor)
+                            .height(5.dp)
+                            .padding(horizontal = 2.5.dp)
+                    )
+                    Text(
+                        text = if (hudConfig.compactMode) "ARIEL HUD" else "ARIEL COCKPIT",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextPrimary,
+                        fontWeight = FontWeight.Bold
+                    )
+                    StatusPill("LIVE", tempColor)
+                }
+                if (hudConfig.compactMode) {
+                    Text(
+                        text = previewMetrics.joinToString("  •  ") { "${it.first} ${it.second}" },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextPrimary,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                } else {
+                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        previewMetrics.take(3).forEach { (k, v) ->
+                            Column(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(Color.White.copy(alpha = 0.05f))
+                                    .border(0.6.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(8.dp))
+                                    .padding(horizontal = 7.dp, vertical = 4.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Text(k, style = MaterialTheme.typography.labelSmall, color = tempColor)
+                                Text(v, style = MaterialTheme.typography.labelSmall, color = TextPrimary, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                    if (previewMetrics.size > 3) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            previewMetrics.drop(3).forEach { (k, v) ->
+                                Column(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(Color.White.copy(alpha = 0.05f))
+                                        .border(0.6.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(8.dp))
+                                        .padding(horizontal = 7.dp, vertical = 4.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    Text(k, style = MaterialTheme.typography.labelSmall, color = NeonCyan)
+                                    Text(v, style = MaterialTheme.typography.labelSmall, color = TextPrimary, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -337,16 +404,14 @@ private fun HudModeControlsCard(
         HudToggleRow("Compact Single-Line Mode", hudConfig.compactMode) {
             onUpdateConfig(hudConfig.copy(compactMode = it))
         }
-        HudToggleRow("Stabilisasi Gambar (Frame Pacing)", hudConfig.imageStabilization, onToggleStabilization)
-        HudToggleRow("Peningkatan Jaringan (Ping)", hudConfig.networkBoostActive) {
-            onToggleNetworkBoost()
-        }
+        HudToggleRow("Kunci 60Hz (Frame Pacing • Shizuku)", hudConfig.imageStabilization, onToggleStabilization)
         HudToggleRow("Do Not Disturb (Shizuku)", hudConfig.dndActive, onToggleDnd)
 
         Spacer(Modifier.height(6.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            HudQuickPill("Kill All Safe", onQuickCleanRam, Modifier.weight(1f))
-            HudQuickPill("Pengaturan GPU", onOpenGpuFilterLab, Modifier.weight(1f))
+            HudQuickPill("Cek Ping", onToggleNetworkBoost, Modifier.weight(1f))
+            HudQuickPill("Bersih RAM", onQuickCleanRam, Modifier.weight(1f))
+            HudQuickPill("GPU Driver", onOpenGpuFilterLab, Modifier.weight(1f))
         }
 
         Spacer(Modifier.height(8.dp))

@@ -45,6 +45,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
@@ -268,9 +269,14 @@ private fun GamePresetExportCard(
         ) {
             Box(
                 modifier = Modifier
-                    .size(38.dp)
+                    .size(40.dp)
                     .clip(RoundedCornerShape(12.dp))
-                    .background(NeonCyan.copy(alpha = 0.14f)),
+                    .background(
+                        Brush.linearGradient(
+                            listOf(NeonCyan.copy(alpha = 0.24f), ElectricBlue.copy(alpha = 0.08f))
+                        )
+                    )
+                    .border(0.8.dp, NeonCyan.copy(alpha = 0.36f), RoundedCornerShape(12.dp)),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(Icons.Filled.SportsEsports, contentDescription = null, tint = NeonCyan, modifier = Modifier.size(20.dp))
@@ -337,7 +343,7 @@ private fun GamePresetExportCard(
         Spacer(Modifier.height(10.dp))
         Button(
             onClick = onCopyAll,
-            shape = RoundedCornerShape(50),
+            shape = RoundedCornerShape(14.dp),
             colors = ButtonDefaults.buttonColors(containerColor = NeonCyan, contentColor = ObsidianBlack),
             modifier = Modifier
                 .fillMaxWidth()

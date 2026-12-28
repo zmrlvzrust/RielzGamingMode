@@ -1,8 +1,11 @@
 package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -14,6 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Restore
@@ -24,6 +28,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.db.RestoreSnapshotEntity
 import com.example.ui.components.CyberCard
@@ -98,8 +105,21 @@ fun SystemRestoreScreen(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = ThermalGood, modifier = Modifier.size(40.dp))
-                            Text("System Is Clean", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+                            Box(
+                                modifier = Modifier
+                                    .size(62.dp)
+                                    .clip(RoundedCornerShape(20.dp))
+                                    .background(
+                                        Brush.linearGradient(
+                                            listOf(ThermalGood.copy(alpha = 0.22f), ThermalGood.copy(alpha = 0.06f))
+                                        )
+                                    )
+                                    .border(0.9.dp, ThermalGood.copy(alpha = 0.36f), RoundedCornerShape(20.dp)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = ThermalGood, modifier = Modifier.size(30.dp))
+                            }
+                            Text("System Is Clean", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = TextPrimary)
                             Text(
                                 "No modified system settings are currently recorded. Any display, density, refresh rate, or timeout changes will appear here.",
                                 style = MaterialTheme.typography.bodySmall,
@@ -110,18 +130,20 @@ fun SystemRestoreScreen(
                 }
             } else {
                 items(snapshots, key = { it.key }) { snap ->
-                    CyberCard {
-                        Text(snap.label, style = MaterialTheme.typography.titleSmall, color = NeonCyan)
+                    CyberCard(cornerRadius = 20.dp) {
+                        Text(snap.label, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = NeonCyan)
                         Spacer(Modifier.height(4.dp))
                         InfoKeyValueRow("Original Baseline", snap.originalValue, ThermalGood)
                         InfoKeyValueRow("Applied Value", snap.appliedValue)
-                        Spacer(Modifier.height(8.dp))
+                        Spacer(Modifier.height(10.dp))
                         OutlinedButton(
                             onClick = { onRestoreSnapshot(snap) },
                             enabled = !snap.appliedViaShizuku || shizukuReady,
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(0.8.dp, NeonCyan.copy(alpha = 0.38f)),
                             modifier = Modifier.fillMaxWidth().height(48.dp)
                         ) {
-                            Text("REVERT THIS SETTING")
+                            Text("REVERT THIS SETTING", fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }

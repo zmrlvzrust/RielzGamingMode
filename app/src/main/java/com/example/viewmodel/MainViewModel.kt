@@ -11,6 +11,7 @@ import com.example.core.config.ConfigPreset
 import com.example.core.config.EngineConfigCatalog
 import com.example.core.config.GameConfigTarget
 import com.example.core.config.GraphicPatchItem
+import com.example.core.config.WuWaConfigData
 import com.example.core.device.DeviceInfoProvider
 import com.example.core.device.DeviceInfoSnapshot
 import com.example.core.framegen.FrameGenCompatibilityEvaluator
@@ -190,6 +191,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _configBusy = MutableStateFlow(false)
     val configBusy: StateFlow<Boolean> = _configBusy.asStateFlow()
+
+    private val _appliedPresetId = MutableStateFlow<String?>(null)
+    val appliedPresetId: StateFlow<String?> = _appliedPresetId.asStateFlow()
 
     private val _downscaleLog = MutableStateFlow("Belum ada perintah downscale dijalankan.")
     val downscaleLog: StateFlow<String> = _downscaleLog.asStateFlow()
@@ -436,6 +440,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun stopGamingMode() {
         viewModelScope.launch {
+            val selPkg = settings.value.selectedGamePackage
             finalizeAndSaveSession()
             _isGamingModeActive.value = false
             FloatingHudService.stop(getApplication())
@@ -443,6 +448,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 repo.getSnapshot("dnd_state")?.let { optimizationEngine.restoreSnapshot(it) }
                 repo.getSnapshot("brightness_mode")?.let { optimizationEngine.restoreSnapshot(it) }
                 repo.getSnapshot("brightness_val")?.let { optimizationEngine.restoreSnapshot(it) }
+                repo.getSnapshot("peak_refresh_rate")?.let { optimizationEngine.restoreSnapshot(it) }
+                if (selPkg != null) {
+                    repo.getSnapshot("game_mode:$selPkg")?.let { optimizationEngine.restoreSnapshot(it) }
+                }
             }
             if (settings.value.hudConfig.dndActive) {
                 repo.updateHudConfig(settings.value.hudConfig.copy(dndActive = false))
@@ -782,7 +791,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             repo.setActivePreset(preset.id)
             repo.setMonitoringIntervalMs(preset.targetMonitorIntervalMs)
-            showBanner("Preset set to ${preset.title}")
+            val selPkg = settings.value.selectedGamePackage
+            if (_isGamingModeActive.value && selPkg != null && shizukuStatus.value.isReady) {
+                val gmRes = shizukuBridge.setGameMode(selPkg, preset.gameModeName)
+                if (gmRes.isSuccess) {
+                    repo.saveSnapshot(
+                        com.example.data.db.RestoreSnapshotEntity(
+                            key = "game_mode:$selPkg",
+                            label = "Game Mode ($selPkg)",
+                            originalValue = "standard",
+                            appliedValue = preset.gameModeName
+                        )
+                    )
+                    showBanner("Preset ${preset.title} diterapkan langsung ke game")
+                } else {
+                    showBanner("Preset ${preset.title} aktif (Game Mode diabaikan sistem/game)")
+                }
+            } else {
+                showBanner("Preset diatur ke ${preset.title}")
+            }
         }
     }
 
@@ -812,13 +839,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun launchGame(profile: GameProfileEntity) {
         viewModelScope.launch {
+            val preset = PerformancePreset.fromId(profile.performancePreset)
             repo.setSelectedGame(profile.packageName)
-            repo.setActivePreset(profile.performancePreset)
+            repo.setActivePreset(preset.id)
+            repo.setMonitoringIntervalMs(preset.targetMonitorIntervalMs)
             if (shizukuStatus.value.isReady) {
+                // Always apply Android Game Mode for the selected preset when launching
+                val gmRes = shizukuBridge.setGameMode(profile.packageName, preset.gameModeName)
+                if (gmRes.isSuccess) {
+                    repo.saveSnapshot(
+                        com.example.data.db.RestoreSnapshotEntity(
+                            key = "game_mode:${profile.packageName}",
+                            label = "Game Mode (${profile.packageName})",
+                            originalValue = "standard",
+                            appliedValue = preset.gameModeName
+                        )
+                    )
+                }
                 if (profile.downscaleFactor < 0.99f || profile.targetFpsCap > 0) {
                     optimizationEngine.applyPerGameIntervention(
                         profile.packageName,
-                        profile.performancePreset,
+                        preset.id,
                         profile.downscaleFactor,
                         profile.targetFpsCap
                     )
@@ -863,13 +904,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     profile.useUpdatableGameDriver
                 )
                 val msg = buildString {
-                    append("Saved GPU profile for ${profile.appName}")
-                    if (gRes.isSuccess) append(" • Downscale/FPS applied")
-                    if (dRes.isSuccess && profile.useUpdatableGameDriver) append(" • Game Driver ON")
+                    append("Profil GPU disimpan untuk ${profile.appName}")
+                    if (gRes.isSuccess) {
+                        append(" • Downscale/FPS diterapkan")
+                    } else {
+                        val reason = gRes.exceptionOrNull()?.message?.take(60) ?: "tidak didukung"
+                        append(" • Downscale/FPS gagal ($reason)")
+                    }
+                    if (profile.useUpdatableGameDriver) {
+                        if (dRes.isSuccess) append(" • Game Driver ON")
+                        else append(" • Game Driver gagal")
+                    }
                 }
                 showBanner(msg)
             } else {
-                showBanner("Saved GPU profile for ${profile.appName}")
+                showBanner("Profil GPU disimpan lokal untuk ${profile.appName}")
             }
         }
     }
@@ -888,23 +937,43 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun toggleImageStabilization(enable: Boolean) {
         viewModelScope.launch {
-            repo.updateHudConfig(settings.value.hudConfig.copy(imageStabilization = enable))
-            if (shizukuStatus.value.isReady && enable) {
-                optimizationEngine.applyPeakRefreshRate(60f)
+            if (!shizukuStatus.value.isReady) {
+                showBanner("Hubungkan Shizuku untuk mengunci atau mengembalikan 60Hz")
+                return@launch
             }
-            showBanner(if (enable) "Stabilisasi gambar aktif (frame pacing 60Hz)" else "Stabilisasi gambar nonaktif")
+            if (enable) {
+                val res = optimizationEngine.applyPeakRefreshRate(60f)
+                if (res.isSuccess) {
+                    repo.updateHudConfig(settings.value.hudConfig.copy(imageStabilization = true))
+                    showBanner("Kunci 60Hz aktif (peak_refresh_rate = 60)")
+                } else {
+                    showBanner("Gagal kunci 60Hz: ${res.exceptionOrNull()?.message ?: "tidak didukung"}")
+                }
+            } else {
+                val snap = repo.getSnapshot("peak_refresh_rate")
+                val restoreRes = if (snap != null) {
+                    optimizationEngine.restoreSnapshot(snap)
+                } else {
+                    Result.failure(IllegalStateException("Tidak ada snapshot refresh rate awal"))
+                }
+                repo.updateHudConfig(settings.value.hudConfig.copy(imageStabilization = false))
+                if (restoreRes.isSuccess) {
+                    showBanner("Refresh rate dikembalikan ke semula (${snap?.originalValue ?: "default"})")
+                } else {
+                    showBanner("Kunci 60Hz dimatikan (cek refresh rate di pengaturan layar jika belum kembali)")
+                }
+            }
         }
     }
 
     fun toggleNetworkBoostQuick() {
         viewModelScope.launch {
-            val next = !settings.value.hudConfig.networkBoostActive
-            repo.updateHudConfig(settings.value.hudConfig.copy(networkBoostActive = next))
-            if (next) {
-                val ms = telemetryMonitor.measureNetworkLatencyMs()
-                showBanner(if (ms != null) "Peningkatan Jaringan aktif • Ping ${ms} ms" else "Peningkatan Jaringan aktif (ping gagal)")
+            val ms = telemetryMonitor.measureNetworkLatencyMs()
+            repo.updateHudConfig(settings.value.hudConfig.copy(networkBoostActive = false))
+            if (ms != null) {
+                showBanner("Ping TCP (8.8.8.8:53): ${ms} ms • hanya cek koneksi, tidak mengubah rute jaringan")
             } else {
-                showBanner("Peningkatan Jaringan nonaktif")
+                showBanner("Cek ping gagal — periksa koneksi internet")
             }
         }
     }
@@ -1265,27 +1334,54 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun applyConfigPreset(target: GameConfigTarget, preset: ConfigPreset, spoofAdreno825: Boolean) {
+    fun applyConfigPreset(target: GameConfigTarget, preset: ConfigPreset) {
+        if (_configBusy.value) return
         viewModelScope.launch {
-            val engineContent = EngineConfigCatalog.applySpoofFlag(preset.engineIniContent, spoofAdreno825)
-            _activeConfigText.value = engineContent
+            _activeConfigText.value = preset.engineIniContent
             if (!shizukuStatus.value.isReady) {
-                _configStatusLog.value = "Preset '${preset.title}' dimuat ke Editor. Hubungkan Shizuku untuk menerapkan langsung ke game."
+                _configStatusLog.value = "Preset '${preset.title}' dimuat ke Editor.\nHubungkan Shizuku agar 3 file (Engine.ini, GameUserSettings.ini, DeviceProfiles.ini) otomatis terganti langsung."
                 showBanner("Preset dimuat ke Editor (Shizuku belum aktif)")
                 return@launch
             }
             _configBusy.value = true
-            val eRes = shizukuBridge.writeGameConfigFile("${target.baseConfigDir}/Engine.ini", engineContent)
-            val sRes = shizukuBridge.writeGameConfigFile("${target.baseConfigDir}/Scalability.ini", preset.scalabilityIniContent)
+            val dir = target.baseConfigDir
+            val enginePath = "$dir/Engine.ini"
+            val gusPath = "$dir/GameUserSettings.ini"
+            val dpPath = "$dir/DeviceProfiles.ini"
+
+            // Read current files once for automatic .bak backup & safe merging
+            val oldEngine = shizukuBridge.readGameConfigFile(enginePath).getOrNull()
+            val oldGus = shizukuBridge.readGameConfigFile(gusPath).getOrNull()
+            val oldDp = shizukuBridge.readGameConfigFile(dpPath).getOrNull()
+
+            if (!oldEngine.isNullOrBlank()) shizukuBridge.writeGameConfigFile("$enginePath.bak", oldEngine)
+            if (!oldGus.isNullOrBlank()) shizukuBridge.writeGameConfigFile("$gusPath.bak", oldGus)
+            if (!oldDp.isNullOrBlank()) shizukuBridge.writeGameConfigFile("$dpPath.bak", oldDp)
+
+            // Preserve user's real [Core.System] paths and display resolution when available
+            val finalEngine = WuWaConfigData.mergeCoreSystem(preset.engineIniContent, oldEngine)
+            val finalGus = WuWaConfigData.preserveUserResolution(preset.gameUserSettingsIniContent, oldGus)
+            val finalDp = preset.deviceProfilesIniContent
+
+            val eRes = shizukuBridge.writeGameConfigFile(enginePath, finalEngine)
+            val gRes = shizukuBridge.writeGameConfigFile(gusPath, finalGus)
+            val dRes = shizukuBridge.writeGameConfigFile(dpPath, finalDp)
+
+            _activeConfigText.value = finalEngine
             _configBusy.value = false
+
+            val allOk = eRes.isSuccess && gRes.isSuccess && dRes.isSuccess
+            if (allOk) _appliedPresetId.value = preset.id
+
             _configStatusLog.value = buildString {
-                appendLine("Preset: ${preset.title} ${if (spoofAdreno825) "(Spoof Adreno 825)" else "(No Spoof)"}")
-                appendLine("• Engine.ini: ${eRes.getOrElse { "GAGAL: ${it.message}" }}")
-                append("• Scalability.ini: ${sRes.getOrElse { "GAGAL: ${it.message}" }}")
+                appendLine("Preset: ${preset.orderNumber}. ${preset.title} (backup .bak aktif)")
+                appendLine("• Engine.ini: ${if (eRes.isSuccess) "OK" else "GAGAL (${eRes.exceptionOrNull()?.message})"}")
+                appendLine("• GameUserSettings.ini: ${if (gRes.isSuccess) "OK" else "GAGAL (${gRes.exceptionOrNull()?.message})"}")
+                append("• DeviceProfiles.ini: ${if (dRes.isSuccess) (if (finalDp.isBlank()) "OK (dikosongkan ori)" else "OK") else "GAGAL (${dRes.exceptionOrNull()?.message})"}")
             }
             showBanner(
-                if (eRes.isSuccess) "Preset '${preset.title}' diterapkan ke ${target.label}!"
-                else "Gagal tulis preset (cek akses /Android/data/ di OS ini)"
+                if (allOk) "3 file config '${preset.title}' berhasil diterapkan!"
+                else "Sebagian file gagal ditulis (cek status Shizuku & folder /Android/data/)"
             )
         }
     }
@@ -1401,7 +1497,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun applyGameApiAndFps(pkg: String, useVulkan: Boolean, targetFps: Int) {
         viewModelScope.launch {
-            val apiStr = if (useVulkan) "VULKAN" else "GLES_32"
+            val apiStr = if (useVulkan) "VULKAN" else "GLES32"
             gameProfiles.value.firstOrNull { it.packageName == pkg }?.let { existing ->
                 repo.saveGameProfile(
                     existing.copy(
@@ -1416,19 +1512,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 showBanner("Profil API disimpan lokal (Shizuku belum aktif)")
                 return@launch
             }
-            val ds = gameProfiles.value.firstOrNull { it.packageName == pkg }?.downscaleFactor ?: 1.0f
-            val gRes = shizukuBridge.setGameIntervention(pkg, 2, ds, targetFps)
+            val matchedProfile = gameProfiles.value.firstOrNull { it.packageName == pkg }
+            val ds = matchedProfile?.downscaleFactor ?: 1.0f
+            val modeCode = when (matchedProfile?.performancePreset ?: settings.value.activePreset) {
+                "BATTERY_SAVER" -> 3
+                "PERFORMANCE", "EXTREME_PERFORMANCE" -> 2
+                else -> 1
+            }
+            val gRes = shizukuBridge.setGameIntervention(pkg, modeCode, ds, targetFps)
             val cfgTarget = getAllConfigTargets().firstOrNull { it.packageName == pkg }
+            var iniWritten = false
             var iniMsg = "Tidak ada path Engine.ini otomatis (gunakan Auto-Scan di tab Config jika game berbasis Unreal Engine)"
             if (cfgTarget != null) {
                 val oldIni = shizukuBridge.readGameConfigFile("${cfgTarget.baseConfigDir}/Engine.ini").getOrNull().orEmpty()
                 val patched = EngineConfigCatalog.applyApiToIni(oldIni, useVulkan, targetFps)
                 val wRes = shizukuBridge.writeGameConfigFile("${cfgTarget.baseConfigDir}/Engine.ini", patched)
+                iniWritten = wRes.isSuccess
                 iniMsg = wRes.getOrElse { "Gagal patch Engine.ini: ${it.message}" }
             }
             val ts = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
             _downscaleLog.value = "[$ts] API & FPS: $apiStr • $targetFps FPS\n• cmd game: ${gRes.getOrElse { it.message }}\n• INI: $iniMsg"
-            showBanner("Game API ($apiStr) & $targetFps FPS diterapkan!")
+            val banner = when {
+                gRes.isSuccess && iniWritten -> "cmd game & Engine.ini diterapkan ($apiStr • $targetFps FPS)"
+                gRes.isSuccess -> "cmd game diterapkan ($targetFps FPS) • Engine.ini tidak diubah"
+                iniWritten -> "Engine.ini dipatch ($apiStr • $targetFps FPS) • cmd game tidak didukung perangkat"
+                else -> "Disimpan lokal saja — cmd game gagal & Engine.ini tidak ditemukan"
+            }
+            showBanner(banner)
         }
     }
 

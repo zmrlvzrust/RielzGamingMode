@@ -2,8 +2,11 @@ package com.example.ui.screens
 
 import android.content.Intent
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -14,6 +17,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.LinkOff
@@ -30,12 +34,17 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.core.shizuku.ShizukuBridge
 import com.example.core.shizuku.ShizukuStatus
 import com.example.ui.components.CyberCard
+import com.example.ui.components.HairlineDivider
 import com.example.ui.components.InfoKeyValueRow
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.StatusPill
@@ -94,7 +103,7 @@ fun ShizukuManagerScreen(
                     else -> "NOT RUNNING"
                 }
 
-                CyberCard(borderColor = pillColor.copy(alpha = 0.5f)) {
+                CyberCard(borderColor = pillColor.copy(alpha = 0.55f), cornerRadius = 22.dp) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -102,14 +111,29 @@ fun ShizukuManagerScreen(
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Icon(Icons.Filled.Shield, contentDescription = null, tint = pillColor)
-                            Text("Connection Status", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(
+                                        Brush.linearGradient(
+                                            listOf(pillColor.copy(alpha = 0.24f), pillColor.copy(alpha = 0.08f))
+                                        )
+                                    )
+                                    .border(0.8.dp, pillColor.copy(alpha = 0.35f), RoundedCornerShape(12.dp)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(Icons.Filled.Shield, contentDescription = null, tint = pillColor, modifier = Modifier.size(20.dp))
+                            }
+                            Text("Connection Status", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = TextPrimary)
                         }
                         StatusPill(pillLabel, pillColor)
                     }
                     Spacer(Modifier.height(10.dp))
+                    HairlineDivider()
+                    Spacer(Modifier.height(6.dp))
                     InfoKeyValueRow("Installed", if (status.isInstalled) "Yes" else "No", if (status.isInstalled) ThermalGood else ThermalCritical)
                     InfoKeyValueRow("Service Running", if (status.isRunning) "Running" else "Not Running", if (status.isRunning) ThermalGood else ThermalCritical)
                     InfoKeyValueRow("App Permission", if (status.hasPermission) "Granted" else "Denied / Pending", if (status.hasPermission) ThermalGood else ThermalWarm)
@@ -140,13 +164,16 @@ fun ShizukuManagerScreen(
             }
 
             item {
-                CyberCard {
+                val actionShape = RoundedCornerShape(14.dp)
+                val glassBorder = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.14f))
+                CyberCard(cornerRadius = 22.dp) {
                     SectionHeader(title = "Connection Actions")
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(10.dp))
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Button(
                             onClick = onConnect,
                             enabled = status.isRunning && !status.isBinding && !status.isUserServiceBound,
+                            shape = actionShape,
                             colors = ButtonDefaults.buttonColors(containerColor = NeonCyan, contentColor = ObsidianBlack),
                             modifier = Modifier.weight(1f).height(48.dp).testTag("shizuku_connect_button")
                         ) {
@@ -157,18 +184,20 @@ fun ShizukuManagerScreen(
                                     color = ObsidianBlack
                                 )
                                 Spacer(Modifier.width(6.dp))
-                                Text("BINDING...")
+                                Text("BINDING...", fontWeight = FontWeight.Bold)
                             } else {
                                 Icon(Icons.Filled.Link, contentDescription = null)
-                                Text(if (status.isUserServiceBound) " BOUND" else " CONNECT")
+                                Text(if (status.isUserServiceBound) " BOUND" else " CONNECT", fontWeight = FontWeight.Bold)
                             }
                         }
                         OutlinedButton(
                             onClick = onRequestPermission,
                             enabled = status.isRunning && !status.isBinding,
+                            shape = actionShape,
+                            border = glassBorder,
                             modifier = Modifier.weight(1f).height(48.dp).testTag("shizuku_request_perm_button")
                         ) {
-                            Icon(Icons.Filled.Security, contentDescription = null)
+                            Icon(Icons.Filled.Security, contentDescription = null, modifier = Modifier.size(17.dp))
                             Text(" PERMISSION")
                         }
                     }
@@ -177,26 +206,32 @@ fun ShizukuManagerScreen(
                         OutlinedButton(
                             onClick = onReconnect,
                             enabled = status.isRunning,
+                            shape = actionShape,
+                            border = glassBorder,
                             modifier = Modifier.weight(1f).height(48.dp).testTag("shizuku_reconnect_button")
                         ) {
-                            Icon(Icons.Filled.Refresh, contentDescription = null)
+                            Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(17.dp))
                             Text(" RECONNECT")
                         }
                         OutlinedButton(
                             onClick = onDisconnect,
                             enabled = status.isUserServiceBound || status.isBinding,
+                            shape = actionShape,
+                            border = glassBorder,
                             modifier = Modifier.weight(1f).height(48.dp).testTag("shizuku_disconnect_button")
                         ) {
-                            Icon(Icons.Filled.LinkOff, contentDescription = null)
+                            Icon(Icons.Filled.LinkOff, contentDescription = null, modifier = Modifier.size(17.dp))
                             Text(" DISCONNECT")
                         }
                     }
                     Spacer(Modifier.height(8.dp))
                     OutlinedButton(
                         onClick = onRefresh,
+                        shape = actionShape,
+                        border = glassBorder,
                         modifier = Modifier.fillMaxWidth().height(48.dp).testTag("shizuku_refresh_button")
                     ) {
-                        Icon(Icons.Filled.Refresh, contentDescription = null)
+                        Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(17.dp))
                         Text("  RE-CHECK STATUS NOW")
                     }
                     if (status.isInstalled) {
@@ -209,31 +244,60 @@ fun ShizukuManagerScreen(
                                     context.startActivity(launch)
                                 }
                             },
+                            shape = actionShape,
+                            border = BorderStroke(0.8.dp, NeonCyan.copy(alpha = 0.35f)),
                             modifier = Modifier.fillMaxWidth().height(48.dp)
                         ) {
-                            Text("OPEN SHIZUKU APP")
+                            Text("OPEN SHIZUKU APP", color = NeonCyan, fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }
             }
 
             item {
-                CyberCard {
+                CyberCard(cornerRadius = 22.dp) {
                     SectionHeader(
                         title = "Wireless Debugging Setup Guide",
                         subtitle = "Android 11+ non-root activation"
                     )
+                    Spacer(Modifier.height(8.dp))
                     val steps = listOf(
-                        "1. Install Shizuku from Google Play or GitHub Releases.",
-                        "2. Open Settings → About Phone → tap Build Number 7× to enable Developer Options.",
-                        "3. Enable Wireless Debugging inside Developer Options (while connected to Wi-Fi).",
-                        "4. Open Shizuku → Pairing → Pair device with pairing code.",
-                        "5. Return to Shizuku and tap Start. Ariel Gaming Mode re-checks automatically every 15 seconds.",
-                        "6. Tap PERMISSION then CONNECT above to bind ArielUserService."
+                        "Install Shizuku from Google Play or GitHub Releases.",
+                        "Open Settings → About Phone → tap Build Number 7× to enable Developer Options.",
+                        "Enable Wireless Debugging inside Developer Options (while connected to Wi-Fi).",
+                        "Open Shizuku → Pairing → Pair device with pairing code.",
+                        "Return to Shizuku and tap Start. Ariel Gaming Mode re-checks automatically every 15 seconds.",
+                        "Tap PERMISSION then CONNECT above to bind ArielUserService."
                     )
-                    steps.forEach { step ->
-                        Spacer(Modifier.height(4.dp))
-                        Text(step, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        steps.forEachIndexed { idx, step ->
+                            Row(
+                                verticalAlignment = Alignment.Top,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(22.dp)
+                                        .clip(RoundedCornerShape(7.dp))
+                                        .background(NeonCyan.copy(alpha = 0.14f))
+                                        .border(0.6.dp, NeonCyan.copy(alpha = 0.35f), RoundedCornerShape(7.dp)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = "${idx + 1}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = NeonCyan,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                                Text(
+                                    text = step,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = TextSecondary,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
                     }
                 }
             }

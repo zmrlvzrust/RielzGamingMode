@@ -1,9 +1,12 @@
 package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -16,6 +19,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.CompareArrows
@@ -33,6 +37,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.db.GamingSessionEntity
 import com.example.ui.components.CyberCard
@@ -92,8 +99,21 @@ fun HistoryAnalyticsScreen(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Icon(Icons.Filled.BarChart, contentDescription = null, tint = NeonCyan, modifier = Modifier.size(44.dp))
-                            Text("No Gaming Sessions Yet", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+                            Box(
+                                modifier = Modifier
+                                    .size(64.dp)
+                                    .clip(RoundedCornerShape(20.dp))
+                                    .background(
+                                        Brush.linearGradient(
+                                            listOf(NeonCyan.copy(alpha = 0.22f), TacticalPurple.copy(alpha = 0.10f))
+                                        )
+                                    )
+                                    .border(0.9.dp, NeonCyan.copy(alpha = 0.36f), RoundedCornerShape(20.dp)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(Icons.Filled.BarChart, contentDescription = null, tint = NeonCyan, modifier = Modifier.size(32.dp))
+                            }
+                            Text("No Gaming Sessions Yet", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = TextPrimary)
                             Text(
                                 "Activate Gaming Mode on the Home dashboard or launch a game from your library to record real session metrics.",
                                 style = MaterialTheme.typography.bodySmall,
@@ -224,9 +244,11 @@ fun HistoryAnalyticsScreen(
                 item {
                     OutlinedButton(
                         onClick = onClearAll,
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(0.9.dp, ThermalCritical.copy(alpha = 0.45f)),
                         modifier = Modifier.fillMaxWidth().height(48.dp)
                     ) {
-                        Text("CLEAR ALL HISTORY", color = ThermalCritical)
+                        Text("CLEAR ALL HISTORY", color = ThermalCritical, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }

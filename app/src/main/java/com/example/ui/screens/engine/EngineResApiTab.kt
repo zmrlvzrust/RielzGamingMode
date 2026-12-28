@@ -99,7 +99,9 @@ fun EngineResApiTab(
     val hasTarget = chosenPkg.isNotBlank()
 
     var downscale by remember(active) { mutableFloatStateOf((active?.downscaleFactor ?: 1.0f).coerceIn(0.50f, 1.00f)) }
-    var useVulkan by remember(active) { mutableStateOf((active?.graphicsApi ?: "VULKAN") != "GLES_32") }
+    var useVulkan by remember(active) {
+        mutableStateOf((active?.graphicsApi ?: "VULKAN") !in setOf("GLES32", "GLES_32"))
+    }
     var targetFps by remember(active) { mutableIntStateOf(if ((active?.targetFpsCap ?: 0) > 0) active!!.targetFpsCap else 60) }
 
     val ratioStr = "%.2f".format(Locale.US, downscale)

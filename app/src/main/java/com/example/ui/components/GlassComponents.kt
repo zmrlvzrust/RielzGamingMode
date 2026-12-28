@@ -118,11 +118,44 @@ fun CyberCard(
 
     val isDefaultBorder = borderColor == GlassStroke
     val borderStroke = if (isDefaultBorder) {
-        BorderStroke(0.6.dp, HairlineBorder)
+        BorderStroke(
+            0.85.dp,
+            Brush.verticalGradient(
+                listOf(
+                    ElectricBlue.copy(alpha = 0.24f),
+                    ElectricBlue.copy(alpha = 0.08f),
+                    Color.Transparent
+                )
+            )
+        )
     } else {
         BorderStroke(
-            0.9.dp,
-            Brush.verticalGradient(listOf(borderColor.copy(alpha = 0.62f), borderColor.copy(alpha = 0.16f)))
+            1.05.dp,
+            Brush.verticalGradient(
+                listOf(
+                    borderColor.copy(alpha = 0.80f),
+                    borderColor.copy(alpha = 0.28f),
+                    borderColor.copy(alpha = 0.10f)
+                )
+            )
+        )
+    }
+
+    val surfaceBrush = if (isDefaultBorder) {
+        Brush.verticalGradient(
+            listOf(
+                Color(0xFF0E253F).copy(alpha = 0.94f),
+                CarbonSurface.copy(alpha = 0.96f),
+                Color(0xFF06101E).copy(alpha = 0.98f)
+            )
+        )
+    } else {
+        Brush.verticalGradient(
+            listOf(
+                borderColor.copy(alpha = 0.14f),
+                CarbonSurface.copy(alpha = 0.96f),
+                Color(0xFF06101E).copy(alpha = 0.98f)
+            )
         )
     }
 
@@ -130,13 +163,13 @@ fun CyberCard(
         .scale(scale)
         .fillMaxWidth()
         .clip(shape)
-        .background(CarbonSurface)
+        .background(surfaceBrush)
         .border(borderStroke, shape)
         .then(
             if (onClick != null) {
                 Modifier.clickable(
                     interactionSource = interactionSource,
-                    indication = androidx.compose.material3.ripple(color = NeonCyan.copy(alpha = 0.18f)),
+                    indication = androidx.compose.material3.ripple(color = NeonCyan.copy(alpha = 0.20f)),
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onClick()
@@ -155,7 +188,7 @@ fun CyberCard(
 @Composable
 fun GroupedListCard(
     modifier: Modifier = Modifier,
-    cornerRadius: Dp = 20.dp,
+    cornerRadius: Dp = 22.dp,
     content: @Composable ColumnScope.() -> Unit
 ) {
     val shape = RoundedCornerShape(cornerRadius)
@@ -163,8 +196,27 @@ fun GroupedListCard(
         modifier = modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(CarbonSurface)
-            .border(0.6.dp, HairlineBorder, shape),
+            .background(
+                Brush.verticalGradient(
+                    listOf(
+                        Color(0xFF0C2038).copy(alpha = 0.94f),
+                        CarbonSurface.copy(alpha = 0.96f),
+                        Color(0xFF06101E).copy(alpha = 0.98f)
+                    )
+                )
+            )
+            .border(
+                BorderStroke(
+                    0.85.dp,
+                    Brush.verticalGradient(
+                        listOf(
+                            ElectricBlue.copy(alpha = 0.24f),
+                            ElectricBlue.copy(alpha = 0.06f)
+                        )
+                    )
+                ),
+                shape
+            ),
         content = content
     )
 }
@@ -334,7 +386,8 @@ fun StatusPill(
     Row(
         modifier = modifier
             .clip(RoundedCornerShape(50))
-            .background(color.copy(alpha = 0.11f))
+            .background(color.copy(alpha = 0.12f))
+            .border(0.7.dp, color.copy(alpha = 0.34f), RoundedCornerShape(50))
             .padding(horizontal = 9.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp)
@@ -436,7 +489,9 @@ fun RadialGaugePod(
 
                 if (hasData && animatedProgress > 0.01f) {
                     drawArc(
-                        color = accent,
+                        brush = Brush.sweepGradient(
+                            colors = listOf(accent.copy(alpha = 0.55f), accent, Color.White.copy(alpha = 0.85f), accent)
+                        ),
                         startAngle = startAngle,
                         sweepAngle = sweepTotal * animatedProgress,
                         useCenter = false,
@@ -621,17 +676,35 @@ fun LiveSparklineChart(
                 fillPath.lineTo(w, h)
                 fillPath.close()
 
+                // Subtle cockpit grid hairlines
+                drawLine(
+                    color = Color.White.copy(alpha = 0.05f),
+                    start = Offset(0f, h * 0.33f),
+                    end = Offset(w, h * 0.33f),
+                    strokeWidth = 0.8.dp.toPx()
+                )
+                drawLine(
+                    color = Color.White.copy(alpha = 0.05f),
+                    start = Offset(0f, h * 0.66f),
+                    end = Offset(w, h * 0.66f),
+                    strokeWidth = 0.8.dp.toPx()
+                )
+
                 drawPath(
                     path = fillPath,
                     brush = Brush.verticalGradient(
-                        listOf(lineColor.copy(alpha = 0.20f), Color.Transparent)
+                        listOf(lineColor.copy(alpha = 0.28f), lineColor.copy(alpha = 0.04f), Color.Transparent)
                     )
                 )
                 drawPath(
                     path = linePath,
                     color = lineColor,
-                    style = Stroke(width = 1.9.dp.toPx(), cap = StrokeCap.Round)
+                    style = Stroke(width = 2.1.dp.toPx(), cap = StrokeCap.Round)
                 )
+                val last = coords.last()
+                drawCircle(color = lineColor.copy(alpha = 0.28f), radius = 6.dp.toPx(), center = last)
+                drawCircle(color = lineColor, radius = 3.dp.toPx(), center = last)
+                drawCircle(color = Color.White, radius = 1.3.dp.toPx(), center = last)
             }
         }
     }
@@ -666,9 +739,9 @@ fun NeonActionButton(
     val brush = when {
         !enabled -> Brush.horizontalGradient(listOf(ElevatedCarbon, ElevatedCarbon))
         isActive -> Brush.horizontalGradient(
-            listOf(ThermalCritical.copy(alpha = pulseAlpha), Color(0xFFE0525B).copy(alpha = pulseAlpha))
+            listOf(ThermalCritical.copy(alpha = pulseAlpha), Color(0xFFE11D48).copy(alpha = pulseAlpha))
         )
-        else -> Brush.horizontalGradient(listOf(NeonCyan, NeonCyanDim))
+        else -> Brush.horizontalGradient(listOf(Color(0xFF1EC8FF), Color(0xFF0284C7)))
     }
 
     val fgColor = when {
@@ -684,6 +757,16 @@ fun NeonActionButton(
             .height(50.dp)
             .clip(RoundedCornerShape(16.dp))
             .background(brush)
+            .border(
+                width = 0.8.dp,
+                brush = Brush.verticalGradient(
+                    listOf(
+                        Color.White.copy(alpha = if (enabled) 0.32f else 0.06f),
+                        Color.Transparent
+                    )
+                ),
+                shape = RoundedCornerShape(16.dp)
+            )
             .clickable(
                 enabled = enabled,
                 interactionSource = interactionSource,

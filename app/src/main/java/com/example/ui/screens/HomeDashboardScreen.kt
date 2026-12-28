@@ -11,7 +11,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -27,20 +26,24 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AcUnit
 import androidx.compose.material.icons.filled.AspectRatio
+import androidx.compose.material.icons.filled.Balance
+import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.DeveloperBoard
+import androidx.compose.material.icons.filled.Eco
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FiberManualRecord
@@ -51,9 +54,13 @@ import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material.icons.filled.Thermostat
+import androidx.compose.material.icons.filled.WorkspacePremium
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -93,7 +100,6 @@ import com.example.ui.components.CyberCard
 import com.example.ui.components.GroupedListCard
 import com.example.ui.components.HairlineDivider
 import com.example.ui.components.LiveSparklineChart
-import com.example.ui.components.NeonActionButton
 import com.example.ui.components.RollingNumberText
 import com.example.ui.components.SectionOverline
 import com.example.ui.components.StatusPill
@@ -106,12 +112,13 @@ import com.example.ui.theme.AccentEmerald
 import com.example.ui.theme.AccentIris
 import com.example.ui.theme.AccentTeal
 import com.example.ui.theme.CarbonSurface
+import com.example.ui.theme.ElectricBlue
 import com.example.ui.theme.ElevatedCarbon
 import com.example.ui.theme.HairlineBorder
 import com.example.ui.theme.NeonCyan
+import com.example.ui.theme.NeonCyanDim
 import com.example.ui.theme.ObsidianBlack
 import com.example.ui.theme.SurfaceSelected
-import com.example.ui.theme.TacticalPurple
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
@@ -168,65 +175,142 @@ fun HomeDashboardScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .widthIn(max = 640.dp),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+            contentPadding = PaddingValues(bottom = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // 1. Minimal Editorial Top Header
+            // 1. Ocean Blue Ashley Hero Banner (Ref #1 style)
             item {
-                EditorialTopBar(
+                OceanAshleyHero(
                     isGamingModeActive = isGamingModeActive,
                     isHudRunning = isHudRunning,
                     shizukuLabel = shizukuLabel,
                     shizukuColor = shizukuColor,
-                    onOpenShizuku = { onOpenSubRoute(SubRoute.ShizukuManager) }
-                )
-            }
-
-            // 2. Unified Hero Cockpit (Target + Giant FPS + Hairline Telemetry + CTA + REC)
-            item {
-                UnifiedCockpitPanel(
-                    telemetry = telemetry,
-                    history = history,
-                    gpuInfo = gpuInfo,
-                    thermalColor = thermalColor,
                     selectedGame = selectedGame,
-                    isGamingModeActive = isGamingModeActive,
-                    liveRecording = liveRecording,
-                    onActivateGamingMode = onActivateGamingMode,
-                    onStopGamingMode = onStopGamingMode,
-                    onToggleRecord = onToggleRecord,
+                    maxRefreshHz = gpuInfo.maxRefreshRateHz.toInt(),
+                    onOpenShizuku = { onOpenSubRoute(SubRoute.ShizukuManager) },
                     onOpenGamesTab = onOpenGamesTab
                 )
             }
 
-            // Conditional Thermal Warning (only when warm/hot/cooling)
+            // 2. Prominent Gaming Mode Toggle Card (Ref #1 switch right under hero)
             item {
-                AnimatedVisibility(visible = coolingActive || telemetry.batteryTempC >= 40f) {
-                    ThermalAlertStrip(
-                        coolingActive = coolingActive,
-                        tempC = telemetry.batteryTempC,
-                        onOpenCooling = { onOpenSubRoute(SubRoute.SmartCooling) }
+                Box(Modifier.padding(horizontal = 16.dp)) {
+                    GamingModeToggleCard(
+                        isActive = isGamingModeActive,
+                        activePreset = activePreset,
+                        selectedGame = selectedGame,
+                        onToggle = {
+                            if (isGamingModeActive) onStopGamingMode() else onActivateGamingMode()
+                        }
                     )
                 }
             }
 
-            // 3. Clean Preset Selector Strip
+            // 3. Live FPS Sparkline Hero Card (Ref #1 center graph card)
             item {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SectionOverline(
-                        title = "Profil Performa",
-                        trailing = activePreset.tagline
+                Box(Modifier.padding(horizontal = 16.dp)) {
+                    OceanFpsSparklineCard(
+                        telemetry = telemetry,
+                        history = history,
+                        thermalColor = thermalColor,
+                        liveRecording = liveRecording,
+                        onToggleRecord = onToggleRecord,
+                        onOpenLiveBench = { onOpenEngineTab(0) }
                     )
-                    ModeSelectorStrip(
+                }
+            }
+
+            // Conditional Thermal Warning
+            item {
+                AnimatedVisibility(visible = coolingActive || telemetry.batteryTempC >= 40f) {
+                    Box(Modifier.padding(horizontal = 16.dp)) {
+                        ThermalAlertStrip(
+                            coolingActive = coolingActive,
+                            tempC = telemetry.batteryTempC,
+                            onOpenCooling = { onOpenSubRoute(SubRoute.SmartCooling) }
+                        )
+                    }
+                }
+            }
+
+            // 4. 2x2 Stat Card Grid (Ref #1 CPU / GPU-Daya / RAM / Temp)
+            item {
+                Column(
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        OceanStatBadgeCard(
+                            label = "CPU",
+                            value = telemetry.cpuUsagePercent?.let { "${it.toInt()}%" } ?: "N/A",
+                            detail = "${telemetry.cpuCoreCount} Cores",
+                            icon = Icons.Filled.DeveloperBoard,
+                            accent = NeonCyan,
+                            progress = telemetry.cpuUsagePercent?.div(100f),
+                            modifier = Modifier.weight(1f)
+                        )
+                        OceanStatBadgeCard(
+                            label = "DAYA",
+                            value = telemetry.powerWatts?.let { "%.1fW".format(it) } ?: "N/A",
+                            detail = if (telemetry.isCharging) "Mengisi ${telemetry.batteryPercent}%" else "Baterai ${telemetry.batteryPercent}%",
+                            icon = Icons.Filled.BatteryChargingFull,
+                            accent = AccentIris,
+                            progress = telemetry.batteryPercent / 100f,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        OceanStatBadgeCard(
+                            label = "RAM",
+                            value = "${telemetry.ramUsagePercent.toInt()}%",
+                            detail = "${telemetry.ramAvailMb} MB sisa",
+                            icon = Icons.Filled.Memory,
+                            accent = AccentEmerald,
+                            progress = telemetry.ramUsagePercent / 100f,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OceanStatBadgeCard(
+                            label = "SUHU",
+                            value = "${"%.1f".format(telemetry.batteryTempC)}°C",
+                            detail = telemetry.thermalLevel.label,
+                            icon = Icons.Filled.Thermostat,
+                            accent = thermalColor,
+                            progress = ((telemetry.batteryTempC - 24f) / 26f).coerceIn(0f, 1f),
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+
+            // 5. Ocean Mode Performa Cards (Ref #2 vertical selectable cards with crown + check)
+            item {
+                Column(
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    SectionOverline(
+                        title = "Mode Performa",
+                        trailing = activePreset.title
+                    )
+                    PerformancePresetCardsBlock(
                         activePresetId = activePresetId,
                         onSelectPreset = onSelectPreset
                     )
                 }
             }
 
-            // 4. Primary Action Bento Grid (2x2 clean tonal tiles, zero border noise)
+            // 6. Primary Action Bento Grid
             item {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     SectionOverline(title = "Aksi Utama", trailing = "Akses cepat")
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         BentoActionTile(
@@ -260,7 +344,7 @@ fun HomeDashboardScreen(
                         )
                         BentoActionTile(
                             title = "FrameGen",
-                            subtitle = "RecordSafe",
+                            subtitle = "Simulasi & Probe",
                             icon = Icons.Filled.Layers,
                             accent = AccentIris,
                             onClick = { onOpenSubRoute(SubRoute.FrameGen) },
@@ -271,9 +355,12 @@ fun HomeDashboardScreen(
                 }
             }
 
-            // 5. Grouped Utility List (Hairline-divided single panel — NO card soup!)
+            // 7. Grouped Utility List
             item {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     SectionOverline(title = "Alat & Referensi")
                     GroupedListCard {
                         UtilityListRow(
@@ -324,71 +411,71 @@ fun HomeDashboardScreen(
                 }
             }
 
-            // 6. Collapsible Live Trend Chart (keeps Home airy until needed)
+            // 8. Collapsible Live Trend Chart
             item {
-                GroupedListCard {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { showTrendChart = !showTrendChart }
-                            .padding(horizontal = 16.dp, vertical = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column {
-                            Text(
-                                text = "Grafik Tren RAM & Suhu",
-                                style = MaterialTheme.typography.titleSmall,
-                                color = TextPrimary
-                            )
-                            Text(
-                                text = "RAM ${telemetry.ramUsagePercent.toInt()}%  •  Suhu ${"%.1f".format(telemetry.batteryTempC)}°C",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = TextSecondary
+                Box(Modifier.padding(horizontal = 16.dp)) {
+                    GroupedListCard {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { showTrendChart = !showTrendChart }
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column {
+                                Text(
+                                    text = "Grafik Tren RAM & Suhu",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = TextPrimary
+                                )
+                                Text(
+                                    text = "RAM ${telemetry.ramUsagePercent.toInt()}%  •  Suhu ${"%.1f".format(telemetry.batteryTempC)}°C",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TextSecondary
+                                )
+                            }
+                            Icon(
+                                imageVector = if (showTrendChart) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                                contentDescription = "Tampilkan grafik",
+                                tint = TextMuted
                             )
                         }
-                        Icon(
-                            imageVector = if (showTrendChart) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
-                            contentDescription = "Tampilkan grafik",
-                            tint = TextMuted
-                        )
-                    }
-                    AnimatedVisibility(visible = showTrendChart) {
-                        Column(
-                            modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            HairlineDivider()
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                Column(Modifier.weight(1f)) {
-                                    Text("RAM (%)", style = MaterialTheme.typography.labelSmall, color = TextMuted)
-                                    Spacer(Modifier.height(4.dp))
-                                    LiveSparklineChart(
-                                        samples = history.ramSamples,
-                                        lineColor = NeonCyan,
-                                        minValue = 0f,
-                                        maxValue = 100f,
-                                        height = 54.dp
-                                    )
-                                }
-                                Column(Modifier.weight(1f)) {
-                                    Text("SUHU (°C)", style = MaterialTheme.typography.labelSmall, color = TextMuted)
-                                    Spacer(Modifier.height(4.dp))
-                                    LiveSparklineChart(
-                                        samples = history.tempSamples,
-                                        lineColor = thermalColor,
-                                        minValue = 22f,
-                                        maxValue = 50f,
-                                        height = 54.dp
-                                    )
+                        AnimatedVisibility(visible = showTrendChart) {
+                            Column(
+                                modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                HairlineDivider()
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text("RAM (%)", style = MaterialTheme.typography.labelSmall, color = TextMuted)
+                                        Spacer(Modifier.height(4.dp))
+                                        LiveSparklineChart(
+                                            samples = history.ramSamples,
+                                            lineColor = NeonCyan,
+                                            minValue = 0f,
+                                            maxValue = 100f,
+                                            height = 54.dp
+                                        )
+                                    }
+                                    Column(Modifier.weight(1f)) {
+                                        Text("SUHU (°C)", style = MaterialTheme.typography.labelSmall, color = TextMuted)
+                                        Spacer(Modifier.height(4.dp))
+                                        LiveSparklineChart(
+                                            samples = history.tempSamples,
+                                            lineColor = thermalColor,
+                                            minValue = 22f,
+                                            maxValue = 50f,
+                                            height = 54.dp
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
                 }
             }
-
-            item { Spacer(Modifier.height(12.dp)) }
         }
     }
 
@@ -437,326 +524,509 @@ fun HomeDashboardScreen(
 }
 
 @Composable
-private fun EditorialTopBar(
+private fun OceanAshleyHero(
     isGamingModeActive: Boolean,
     isHudRunning: Boolean,
     shizukuLabel: String,
     shizukuColor: Color,
-    onOpenShizuku: () -> Unit
-) {
-    val haptic = LocalHapticFeedback.current
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(top = 4.dp, bottom = 2.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(
-                text = "Ariel",
-                style = MaterialTheme.typography.headlineMedium,
-                fontWeight = FontWeight.Bold,
-                color = TextPrimary
-            )
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(50))
-                    .background(if (isGamingModeActive) ThermalGood.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.06f))
-                    .padding(horizontal = 8.dp, vertical = 3.dp)
-            ) {
-                Text(
-                    text = when {
-                        isGamingModeActive && isHudRunning -> "AKTIF • HUD"
-                        isGamingModeActive -> "AKTIF"
-                        else -> "SIAGA"
-                    },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (isGamingModeActive) ThermalGood else TextMuted
-                )
-            }
-        }
-        StatusPill(
-            label = shizukuLabel,
-            color = shizukuColor,
-            icon = Icons.Filled.Shield,
-            modifier = Modifier
-                .minimumInteractiveComponentSize()
-                .clickable {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onOpenShizuku()
-                }
-                .testTag("dashboard_shizuku_pill")
-        )
-    }
-}
-
-@Composable
-private fun UnifiedCockpitPanel(
-    telemetry: TelemetrySnapshot,
-    history: TelemetryHistory,
-    gpuInfo: GpuHardwareInfo,
-    thermalColor: Color,
     selectedGame: GameProfileEntity?,
-    isGamingModeActive: Boolean,
-    liveRecording: LiveRecordingUi,
-    onActivateGamingMode: () -> Unit,
-    onStopGamingMode: () -> Unit,
-    onToggleRecord: () -> Unit,
+    maxRefreshHz: Int,
+    onOpenShizuku: () -> Unit,
     onOpenGamesTab: () -> Unit
 ) {
     val haptic = LocalHapticFeedback.current
     val previewPainter = if (LocalInspectionMode.current) {
-        painterResource(R.drawable.img_gaming_hero_1798381648322)
+        painterResource(R.drawable.about_banner_ashley)
     } else null
-    val shape = RoundedCornerShape(24.dp)
 
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(228.dp)
+    ) {
+        // Full-bleed ocean-blue Ashley artwork
+        AsyncImage(
+            model = R.drawable.about_banner_ashley,
+            contentDescription = "Ariel Gaming Mode Hero Banner",
+            placeholder = previewPainter,
+            error = previewPainter,
+            contentScale = ContentScale.Crop,
+            alignment = Alignment.TopCenter,
+            modifier = Modifier.fillMaxSize()
+        )
+
+        // Left-to-right + bottom fade into deep ocean abyss
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.horizontalGradient(
+                        0.0f to ObsidianBlack.copy(alpha = 0.92f),
+                        0.52f to ObsidianBlack.copy(alpha = 0.62f),
+                        1.0f to Color(0x280284C7)
+                    )
+                )
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        0.0f to ObsidianBlack.copy(alpha = 0.45f),
+                        0.60f to Color.Transparent,
+                        1.0f to ObsidianBlack
+                    )
+                )
+        )
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.SpaceBetween
+        ) {
+            // Top bar: Status chip + Shizuku pill
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(ObsidianBlack.copy(alpha = 0.62f))
+                        .border(
+                            0.8.dp,
+                            if (isGamingModeActive) ThermalGood.copy(alpha = 0.55f) else NeonCyan.copy(alpha = 0.28f),
+                            RoundedCornerShape(50)
+                        )
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(if (isGamingModeActive) ThermalGood else NeonCyan)
+                    )
+                    Text(
+                        text = when {
+                            isGamingModeActive && isHudRunning -> "AKTIF • HUD"
+                            isGamingModeActive -> "AKTIF"
+                            else -> "$maxRefreshHz Hz • SIAGA"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (isGamingModeActive) ThermalGood else TextPrimary
+                    )
+                }
+
+                StatusPill(
+                    label = shizukuLabel,
+                    color = shizukuColor,
+                    icon = Icons.Filled.Shield,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onOpenShizuku()
+                        }
+                        .testTag("dashboard_shizuku_pill")
+                )
+            }
+
+            // Bottom hero brand + target game pill
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(RoundedCornerShape(13.dp))
+                            .background(
+                                Brush.linearGradient(
+                                    listOf(NeonCyan.copy(alpha = 0.34f), NeonCyanDim.copy(alpha = 0.22f))
+                                )
+                            )
+                            .border(1.1.dp, NeonCyan.copy(alpha = 0.78f), RoundedCornerShape(13.dp)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "A",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = TextPrimary
+                        )
+                    }
+                    Column {
+                        Text(
+                            text = "ARIEL",
+                            style = MaterialTheme.typography.headlineMedium,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = TextPrimary,
+                            letterSpacing = 2.sp
+                        )
+                        Text(
+                            text = "GAMING MODE",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = NeonCyan,
+                            letterSpacing = 2.2.sp
+                        )
+                    }
+                }
+                Text(
+                    text = "Game Freely. Play Better.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary
+                )
+
+                // Target game pill
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(Color(0xB808182C))
+                        .border(0.8.dp, ElectricBlue.copy(alpha = 0.36f), RoundedCornerShape(50))
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onOpenGamesTab()
+                        }
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.SportsEsports,
+                        contentDescription = "Pilih Game",
+                        tint = if (selectedGame != null) NeonCyan else TextSecondary,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Text(
+                        text = selectedGame?.appName ?: "Pilih Target Game",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Icon(
+                        imageVector = Icons.Filled.ChevronRight,
+                        contentDescription = null,
+                        tint = NeonCyan,
+                        modifier = Modifier.size(15.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GamingModeToggleCard(
+    isActive: Boolean,
+    activePreset: PerformancePreset,
+    selectedGame: GameProfileEntity?,
+    onToggle: () -> Unit
+) {
+    val haptic = LocalHapticFeedback.current
+    val shape = RoundedCornerShape(22.dp)
+    val glowBorder = if (isActive) NeonCyan else ElectricBlue.copy(alpha = 0.34f)
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(
+                Brush.horizontalGradient(
+                    if (isActive) {
+                        listOf(Color(0xFF0E3456), Color(0xFF0A2138))
+                    } else {
+                        listOf(Color(0xFF0D233B), CarbonSurface)
+                    }
+                )
+            )
+            .border(
+                width = if (isActive) 1.25.dp else 0.9.dp,
+                brush = Brush.horizontalGradient(
+                    listOf(glowBorder.copy(alpha = 0.85f), glowBorder.copy(alpha = 0.25f))
+                ),
+                shape = shape
+            )
+            .clickable {
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                onToggle()
+            }
+            .padding(horizontal = 16.dp, vertical = 14.dp)
+            .testTag("activate_gaming_mode_button"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(44.dp)
+                .clip(CircleShape)
+                .background(
+                    Brush.linearGradient(
+                        if (isActive) listOf(NeonCyan.copy(alpha = 0.34f), NeonCyanDim.copy(alpha = 0.20f))
+                        else listOf(ElectricBlue.copy(alpha = 0.20f), Color(0xFF0B1C30))
+                    )
+                )
+                .border(1.dp, if (isActive) NeonCyan.copy(alpha = 0.72f) else ElectricBlue.copy(alpha = 0.30f), CircleShape),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Filled.Bolt,
+                contentDescription = "Gaming Mode",
+                tint = if (isActive) NeonCyan else ElectricBlue,
+                modifier = Modifier.size(22.dp)
+            )
+        }
+
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = "Gaming Mode",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = TextPrimary
+            )
+            Text(
+                text = if (isActive) {
+                    "${activePreset.title} aktif${selectedGame?.let { " • ${it.appName}" } ?: ""}"
+                } else {
+                    "Optimalkan performa untuk sesi gaming"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = if (isActive) NeonCyan else TextSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        Switch(
+            checked = isActive,
+            onCheckedChange = {
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                onToggle()
+            },
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = ObsidianBlack,
+                checkedTrackColor = NeonCyan,
+                checkedBorderColor = NeonCyan,
+                uncheckedThumbColor = TextSecondary,
+                uncheckedTrackColor = Color(0xFF061322),
+                uncheckedBorderColor = ElectricBlue.copy(alpha = 0.36f)
+            )
+        )
+    }
+}
+
+@Composable
+private fun OceanFpsSparklineCard(
+    telemetry: TelemetrySnapshot,
+    history: TelemetryHistory,
+    thermalColor: Color,
+    liveRecording: LiveRecordingUi,
+    onToggleRecord: () -> Unit,
+    onOpenLiveBench: () -> Unit
+) {
+    val haptic = LocalHapticFeedback.current
     val pulse = rememberInfiniteTransition(label = "recPulse")
     val recDotAlpha by pulse.animateFloat(
         initialValue = 1f,
-        targetValue = 0.25f,
+        targetValue = 0.28f,
         animationSpec = infiniteRepeatable(tween(720), RepeatMode.Reverse),
         label = "recDot"
     )
 
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .background(CarbonSurface)
-            .border(
-                width = if (isGamingModeActive) 1.dp else 0.6.dp,
-                color = if (isGamingModeActive) NeonCyan.copy(alpha = 0.45f) else HairlineBorder,
-                shape = shape
-            )
+    CyberCard(
+        borderColor = if (liveRecording.isRecording) ThermalCritical else ElectricBlue.copy(alpha = 0.35f),
+        cornerRadius = 22.dp,
+        contentPadding = 16.dp,
+        onClick = onOpenLiveBench
     ) {
-        // Subtle banner visual fading cleanly into the dark cockpit panel
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(174.dp)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            AsyncImage(
-                model = R.drawable.img_gaming_hero_1798381648322,
-                contentDescription = "Cockpit backdrop",
-                placeholder = previewPainter,
-                error = previewPainter,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .alpha(0.32f)
-            )
-            // Deep gradient scrim fading into panel surface
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(
-                                ObsidianBlack.copy(alpha = 0.40f),
-                                CarbonSurface.copy(alpha = 0.85f),
-                                CarbonSurface
-                            )
-                        )
-                    )
-            )
-            // Ambient sparkline woven softly into the cockpit background
-            if (history.ramSamples.size >= 2) {
-                LiveSparklineChart(
-                    samples = history.ramSamples,
-                    lineColor = NeonCyan.copy(alpha = 0.28f),
-                    minValue = 0f,
-                    maxValue = 100f,
-                    height = 56.dp,
-                    showContainer = false,
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(bottom = 2.dp)
+            Column(modifier = Modifier.weight(0.95f)) {
+                Text(
+                    text = if (liveRecording.isRecording) {
+                        val m = liveRecording.elapsedSeconds / 60
+                        val s = liveRecording.elapsedSeconds % 60
+                        "REC • %02d:%02d".format(m, s)
+                    } else "FRAME RATE",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (liveRecording.isRecording) ThermalCritical else TextMuted,
+                    letterSpacing = 1.sp
                 )
+                Row(
+                    verticalAlignment = Alignment.Bottom,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    RollingNumberText(
+                        text = telemetry.measuredAppFps?.toInt()?.toString() ?: "--",
+                        style = MaterialTheme.typography.displayMedium.copy(fontWeight = FontWeight.ExtraBold),
+                        color = TextPrimary
+                    )
+                    Text(
+                        text = "FPS",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = NeonCyan,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(bottom = 8.dp)
+                    )
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(thermalColor)
+                    )
+                    Text(
+                        text = telemetry.onePercentLowFps?.let { "1%L ${it.toInt()} • ${telemetry.thermalLevel.label}" }
+                            ?: telemetry.fpsSourceLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
 
             Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.SpaceBetween
+                modifier = Modifier.weight(1.05f),
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                // Target Game Selector pill
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(
+                            if (liveRecording.isRecording) ThermalCritical.copy(alpha = 0.24f)
+                            else Color(0xFF0E2A47)
+                        )
+                        .border(
+                            0.85.dp,
+                            if (liveRecording.isRecording) ThermalCritical.copy(alpha = 0.78f)
+                            else NeonCyan.copy(alpha = 0.45f),
+                            RoundedCornerShape(50)
+                        )
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onToggleRecord()
+                        }
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                        .testTag("home_record_fps_button"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
-                    Row(
+                    Icon(
+                        imageVector = if (liveRecording.isRecording) Icons.Filled.Stop else Icons.Filled.FiberManualRecord,
+                        contentDescription = if (liveRecording.isRecording) "Hentikan rekaman FPS" else "Mulai rekam FPS",
+                        tint = if (liveRecording.isRecording) ThermalCritical else NeonCyan,
                         modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .background(ObsidianBlack.copy(alpha = 0.55f))
-                            .border(0.6.dp, HairlineBorder, RoundedCornerShape(50))
-                            .clickable {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onOpenGamesTab()
-                            }
-                            .padding(horizontal = 11.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.SportsEsports,
-                            contentDescription = "Pilih Game",
-                            tint = if (selectedGame != null) NeonCyan else TextSecondary,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Text(
-                            text = selectedGame?.appName ?: "Pilih Target Game",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = TextPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Icon(
-                            imageVector = Icons.Filled.ChevronRight,
-                            contentDescription = null,
-                            tint = TextMuted,
-                            modifier = Modifier.size(14.dp)
-                        )
-                    }
-
+                            .size(13.dp)
+                            .alpha(if (liveRecording.isRecording) recDotAlpha else 1f)
+                    )
                     Text(
-                        text = "${gpuInfo.maxRefreshRateHz.toInt()} Hz",
+                        text = if (liveRecording.isRecording) "STOP" else "REC",
                         style = MaterialTheme.typography.labelSmall,
-                        color = TextSecondary
+                        fontWeight = FontWeight.Bold,
+                        color = if (liveRecording.isRecording) ThermalCritical else TextPrimary
                     )
                 }
 
-                // Giant Tabular Hero Readout
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.Bottom
-                ) {
-                    Column {
-                        Text(
-                            text = if (liveRecording.isRecording) {
-                                val m = liveRecording.elapsedSeconds / 60
-                                val s = liveRecording.elapsedSeconds % 60
-                                "MEREKAM • %02d:%02d".format(m, s)
-                            } else "FRAME RATE",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (liveRecording.isRecording) ThermalCritical else TextMuted,
-                            letterSpacing = 1.sp
-                        )
-                        Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            RollingNumberText(
-                                text = telemetry.measuredAppFps?.toInt()?.toString() ?: "--",
-                                style = MaterialTheme.typography.displayLarge,
-                                color = TextPrimary
-                            )
-                            Text(
-                                text = "FPS",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = NeonCyan,
-                                modifier = Modifier.padding(bottom = 10.dp)
-                            )
-                        }
-                    }
-
-                    Column(horizontalAlignment = Alignment.End) {
-                        Text(
-                            text = telemetry.onePercentLowFps?.let { "1% LOW ${it.toInt()}" } ?: telemetry.fpsSourceLabel,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = TextSecondary,
-                            maxLines = 1
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                            Box(
-                                modifier = Modifier
-                                    .size(7.dp)
-                                    .clip(CircleShape)
-                                    .background(thermalColor)
-                            )
-                            Text(
-                                text = "${"%.1f".format(telemetry.batteryTempC)}°C • ${telemetry.thermalLevel.label}",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = thermalColor
-                            )
-                        }
-                    }
-                }
+                LiveSparklineChart(
+                    samples = if (history.fpsSamples.size >= 2) history.fpsSamples else history.ramSamples,
+                    lineColor = if (history.fpsSamples.size >= 2) NeonCyan else AccentEmerald,
+                    minValue = if (history.fpsSamples.size >= 2) 0f else 0f,
+                    maxValue = if (history.fpsSamples.size >= 2) 120f else 100f,
+                    height = 54.dp,
+                    showContainer = false
+                )
             }
         }
+    }
+}
 
-        HairlineDivider()
-
-        // Clean single-row hairline telemetry strip (no 4 separate gauge boxes!)
+@Composable
+private fun OceanStatBadgeCard(
+    label: String,
+    value: String,
+    detail: String,
+    icon: ImageVector,
+    accent: Color,
+    progress: Float?,
+    modifier: Modifier = Modifier
+) {
+    CyberCard(
+        modifier = modifier,
+        cornerRadius = 19.dp,
+        contentPadding = 13.dp
+    ) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 12.dp),
-            horizontalArrangement = Arrangement.SpaceEvenly,
-            verticalAlignment = Alignment.CenterVertically
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            InlineStat("RAM", "${telemetry.ramUsagePercent.toInt()}%", "${telemetry.ramAvailMb}M")
-            VerticalHairline()
-            InlineStat("CPU", telemetry.cpuUsagePercent?.let { "${it.toInt()}%" } ?: "N/A", "${telemetry.cpuCoreCount}C")
-            VerticalHairline()
-            InlineStat("DAYA", telemetry.powerWatts?.let { "%.1fW".format(it) } ?: "N/A", if (telemetry.isCharging) "CHG" else "BAT")
-            VerticalHairline()
-            InlineStat("BATERAI", "${telemetry.batteryPercent}%", if (telemetry.isCharging) "ISI" else "OK")
-        }
-
-        // Integrated Primary Action Row (Start/Stop + REC FPS)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 14.dp, end = 14.dp, bottom = 14.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            NeonActionButton(
-                text = if (isGamingModeActive) "Hentikan Gaming Mode" else "Aktifkan Gaming Mode",
-                icon = if (isGamingModeActive) Icons.Filled.Close else Icons.Filled.Bolt,
-                isActive = isGamingModeActive,
-                onClick = if (isGamingModeActive) onStopGamingMode else onActivateGamingMode,
-                testTag = "activate_gaming_mode_button",
-                modifier = Modifier.weight(1f)
-            )
-
-            // Compact tactile REC button
-            Row(
+            Box(
                 modifier = Modifier
-                    .height(50.dp)
-                    .clip(RoundedCornerShape(16.dp))
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(12.dp))
                     .background(
-                        if (liveRecording.isRecording) ThermalCritical.copy(alpha = 0.2f)
-                        else ElevatedCarbon
+                        Brush.linearGradient(
+                            listOf(accent.copy(alpha = 0.24f), accent.copy(alpha = 0.08f))
+                        )
                     )
-                    .border(
-                        width = if (liveRecording.isRecording) 1.dp else 0.6.dp,
-                        color = if (liveRecording.isRecording) ThermalCritical.copy(alpha = 0.7f) else HairlineBorder,
-                        shape = RoundedCornerShape(16.dp)
-                    )
-                    .clickable {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onToggleRecord()
-                    }
-                    .padding(horizontal = 16.dp)
-                    .testTag("home_record_fps_button"),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    .border(0.8.dp, accent.copy(alpha = 0.36f), RoundedCornerShape(12.dp)),
+                contentAlignment = Alignment.Center
             ) {
-                Icon(
-                    imageVector = if (liveRecording.isRecording) Icons.Filled.Stop else Icons.Filled.FiberManualRecord,
-                    contentDescription = if (liveRecording.isRecording) "Hentikan rekaman FPS" else "Mulai rekam FPS",
-                    tint = if (liveRecording.isRecording) ThermalCritical else NeonCyan,
-                    modifier = Modifier
-                        .size(16.dp)
-                        .alpha(if (liveRecording.isRecording) recDotAlpha else 1f)
+                Icon(icon, contentDescription = label, tint = accent, modifier = Modifier.size(20.dp))
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextMuted,
+                    letterSpacing = 0.6.sp
+                )
+                RollingNumberText(
+                    text = value,
+                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                    color = TextPrimary
                 )
                 Text(
-                    text = if (liveRecording.isRecording) "STOP" else "REC",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = if (liveRecording.isRecording) ThermalCritical else TextPrimary
+                    text = detail,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        if (progress != null) {
+            Spacer(Modifier.height(9.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(3.5.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(Color.White.copy(alpha = 0.07f))
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(progress.coerceIn(0f, 1f))
+                        .height(3.5.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(
+                            Brush.horizontalGradient(listOf(accent.copy(alpha = 0.65f), accent))
+                        )
                 )
             }
         }
@@ -764,26 +1034,124 @@ private fun UnifiedCockpitPanel(
 }
 
 @Composable
-private fun InlineStat(label: String, value: String, hint: String) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Text(label, style = MaterialTheme.typography.labelSmall, color = TextMuted)
-        RollingNumberText(
-            text = value,
-            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-            color = TextPrimary
-        )
-        Text(hint, style = MaterialTheme.typography.labelSmall, color = TextSecondary)
-    }
-}
-
-@Composable
-private fun VerticalHairline() {
-    Box(
-        modifier = Modifier
-            .width(0.6.dp)
-            .height(30.dp)
-            .background(HairlineBorder)
+private fun PerformancePresetCardsBlock(
+    activePresetId: String,
+    onSelectPreset: (PerformancePreset) -> Unit
+) {
+    val haptic = LocalHapticFeedback.current
+    val ordered = listOf(
+        PerformancePreset.EXTREME_PERFORMANCE,
+        PerformancePreset.PERFORMANCE,
+        PerformancePreset.BALANCED,
+        PerformancePreset.BATTERY_SAVER
     )
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        ordered.forEach { preset ->
+            val selected = preset.id == activePresetId
+            val accent = when (preset) {
+                PerformancePreset.EXTREME_PERFORMANCE -> AccentAmber
+                PerformancePreset.PERFORMANCE -> NeonCyan
+                PerformancePreset.BALANCED -> AccentTeal
+                PerformancePreset.BATTERY_SAVER -> AccentEmerald
+            }
+            val icon = when (preset) {
+                PerformancePreset.EXTREME_PERFORMANCE -> Icons.Filled.WorkspacePremium
+                PerformancePreset.PERFORMANCE -> Icons.Filled.Bolt
+                PerformancePreset.BALANCED -> Icons.Filled.Balance
+                PerformancePreset.BATTERY_SAVER -> Icons.Filled.Eco
+            }
+            val interaction = remember { MutableInteractionSource() }
+            val scale = rememberPressScale(interaction)
+            val borderColor by animateColorAsState(
+                if (selected) accent else ElectricBlue.copy(alpha = 0.18f),
+                spring(),
+                label = "presetBorder"
+            )
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .scale(scale)
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(
+                        Brush.horizontalGradient(
+                            if (selected) {
+                                listOf(accent.copy(alpha = 0.22f), Color(0xFF0A2036))
+                            } else {
+                                listOf(Color(0xFF0C2038), Color(0xFF071321))
+                            }
+                        )
+                    )
+                    .border(
+                        width = if (selected) 1.25.dp else 0.8.dp,
+                        color = borderColor.copy(alpha = if (selected) 0.90f else 0.45f),
+                        shape = RoundedCornerShape(18.dp)
+                    )
+                    .clickable(
+                        interactionSource = interaction,
+                        indication = androidx.compose.material3.ripple(color = accent.copy(alpha = 0.20f)),
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onSelectPreset(preset)
+                        }
+                    )
+                    .padding(horizontal = 14.dp, vertical = 12.dp)
+                    .testTag("preset_chip_${preset.id.lowercase()}"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(accent.copy(alpha = if (selected) 0.24f else 0.12f))
+                        .border(0.8.dp, accent.copy(alpha = if (selected) 0.55f else 0.24f), RoundedCornerShape(12.dp)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(icon, contentDescription = preset.title, tint = accent, modifier = Modifier.size(20.dp))
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = preset.title,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = TextPrimary
+                    )
+                    Text(
+                        text = preset.tagline,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (selected) accent else TextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (selected) {
+                    Box(
+                        modifier = Modifier
+                            .size(26.dp)
+                            .clip(CircleShape)
+                            .background(accent),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Check,
+                            contentDescription = "Aktif",
+                            tint = ObsidianBlack,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                } else {
+                    Icon(
+                        imageVector = Icons.Filled.ChevronRight,
+                        contentDescription = null,
+                        tint = TextMuted,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -819,68 +1187,6 @@ private fun ThermalAlertStrip(
 }
 
 @Composable
-private fun ModeSelectorStrip(
-    activePresetId: String,
-    onSelectPreset: (PerformancePreset) -> Unit
-) {
-    val haptic = LocalHapticFeedback.current
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        PerformancePreset.entries.forEach { preset ->
-            val selected = preset.id == activePresetId
-            val interaction = remember { MutableInteractionSource() }
-            val scale = rememberPressScale(interaction)
-            val bg by animateColorAsState(
-                if (selected) SurfaceSelected else CarbonSurface,
-                spring(),
-                label = "presetBg"
-            )
-            val fg by animateColorAsState(
-                if (selected) NeonCyan else TextSecondary,
-                spring(),
-                label = "presetFg"
-            )
-            Box(
-                modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .scale(scale)
-                    .height(40.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(bg)
-                    .border(
-                        width = if (selected) 0.9.dp else 0.6.dp,
-                        color = if (selected) NeonCyan.copy(alpha = 0.55f) else HairlineBorder,
-                        shape = RoundedCornerShape(12.dp)
-                    )
-                    .clickable(
-                        interactionSource = interaction,
-                        indication = androidx.compose.material3.ripple(color = NeonCyan.copy(alpha = 0.16f)),
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onSelectPreset(preset)
-                        }
-                    )
-                    .padding(horizontal = 15.dp)
-                    .testTag("preset_chip_${preset.id.lowercase()}"),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = preset.title,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = fg,
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                    maxLines = 1
-                )
-            }
-        }
-    }
-}
-
-@Composable
 private fun BentoActionTile(
     title: String,
     subtitle: String,
@@ -903,12 +1209,17 @@ private fun BentoActionTile(
         ) {
             Box(
                 modifier = Modifier
-                    .size(34.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(accent.copy(alpha = 0.12f)),
+                    .size(38.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(
+                        Brush.linearGradient(
+                            listOf(accent.copy(alpha = 0.24f), accent.copy(alpha = 0.08f))
+                        )
+                    )
+                    .border(0.8.dp, accent.copy(alpha = 0.34f), RoundedCornerShape(12.dp)),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(icon, contentDescription = title, tint = accent, modifier = Modifier.size(18.dp))
+                Icon(icon, contentDescription = title, tint = accent, modifier = Modifier.size(19.dp))
             }
             Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = TextMuted, modifier = Modifier.size(16.dp))
         }
@@ -958,14 +1269,27 @@ private fun UtilityListRow(
             modifier = Modifier
                 .size(34.dp)
                 .clip(RoundedCornerShape(10.dp))
-                .background(accent.copy(alpha = 0.13f)),
+                .background(accent.copy(alpha = 0.14f))
+                .border(0.6.dp, accent.copy(alpha = 0.28f), RoundedCornerShape(10.dp)),
             contentAlignment = Alignment.Center
         ) {
             Icon(icon, contentDescription = title, tint = accent, modifier = Modifier.size(17.dp))
         }
         Column(modifier = Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.titleSmall, color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = TextMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                color = TextPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = TextMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
         Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = TextMuted, modifier = Modifier.size(18.dp))
     }

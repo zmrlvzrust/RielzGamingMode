@@ -66,6 +66,14 @@ fun PerformanceHubScreen(
             .fillMaxSize()
             .background(androidx.compose.ui.graphics.Color.Transparent)
     ) {
+        val tabAccents = listOf(
+            com.example.ui.theme.AccentEmerald,
+            NeonCyan,
+            com.example.ui.theme.AccentIris,
+            com.example.ui.theme.AccentAmber,
+            com.example.ui.theme.AccentCoral,
+            com.example.ui.theme.AccentTeal
+        )
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -75,22 +83,23 @@ fun PerformanceHubScreen(
         ) {
             tabs.forEachIndexed { index, title ->
                 val isSelected = index == selectedTab
+                val accent = tabAccents.getOrElse(index) { NeonCyan }
                 FilterChip(
                     selected = isSelected,
                     onClick = { selectedTab = index },
                     label = { Text(title) },
-                    shape = androidx.compose.foundation.shape.RoundedCornerShape(50),
+                    shape = androidx.compose.foundation.shape.RoundedCornerShape(13.dp),
                     colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = NeonCyan.copy(alpha = 0.16f),
-                        selectedLabelColor = NeonCyan,
-                        containerColor = CarbonSurface.copy(alpha = 0.85f),
+                        selectedContainerColor = accent.copy(alpha = 0.18f),
+                        selectedLabelColor = accent,
+                        containerColor = CarbonSurface.copy(alpha = 0.88f),
                         labelColor = TextSecondary
                     ),
                     border = FilterChipDefaults.filterChipBorder(
                         enabled = true,
                         selected = isSelected,
                         borderColor = GlassStroke,
-                        selectedBorderColor = NeonCyan.copy(alpha = 0.55f)
+                        selectedBorderColor = accent.copy(alpha = 0.62f)
                     ),
                     modifier = Modifier.testTag("perf_tab_${title.lowercase()}")
                 )

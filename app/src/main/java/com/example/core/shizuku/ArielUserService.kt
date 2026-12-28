@@ -76,7 +76,16 @@ class ArielUserService : IArielUserService.Stub {
     override fun setGameMode(packageName: String, mode: String): String {
         if (!pkgRegex.matches(packageName)) return "ERROR: Invalid package"
         if (mode !in safeModes) return "ERROR: Invalid game mode"
-        return exec(arrayOf("cmd", "game", "mode", mode, packageName))
+        val res = exec(arrayOf("cmd", "game", "mode", mode, packageName))
+        val lower = res.lowercase(Locale.ROOT)
+        return when {
+            res.startsWith("ERROR:") || res.startsWith("EXIT_") -> res
+            lower.contains("unsupported") || lower.contains("not supported") ||
+                lower.contains("failed") || lower.contains("unable") ||
+                lower.contains("not found") || lower.contains("no such") ||
+                lower.contains("unknown") -> "UNSUPPORTED: ${res.ifBlank { "Diabaikan oleh sistem/game" }}"
+            else -> res.ifBlank { "OK: mode=$mode ($packageName)" }
+        }
     }
 
     override fun readMemInfoSummary(): String = exec(arrayOf("cat", "/proc/meminfo"))
@@ -103,7 +112,15 @@ class ArielUserService : IArielUserService.Stub {
             args += targetFps.toString()
         }
         args += packageName
-        return exec(args.toTypedArray())
+        val res = exec(args.toTypedArray())
+        val lower = res.lowercase(Locale.ROOT)
+        return when {
+            res.startsWith("ERROR:") || res.startsWith("EXIT_") -> res
+            lower.contains("unsupported") || lower.contains("not supported") ||
+                lower.contains("failed") || lower.contains("unable") ||
+                lower.contains("unknown") -> "UNSUPPORTED: ${res.ifBlank { "Diabaikan oleh sistem/game" }}"
+            else -> res.ifBlank { "OK: mode=$mode scale=$clampedScale fps=$targetFps" }
+        }
     }
 
     override fun resetGameIntervention(packageName: String): String {

@@ -33,9 +33,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import com.example.R
 import com.example.core.config.GameConfigTarget
 import com.example.core.device.DeviceInfoSnapshot
 import com.example.core.games.InstalledAppItem
@@ -118,26 +124,99 @@ fun EngineHubScreen(
 
     val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
 
+    val previewPainter = if (LocalInspectionMode.current) {
+        painterResource(R.drawable.img_engine_ocean_core_1798480852312)
+    } else null
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Transparent)
     ) {
-        Column(
-            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp)
+        // Ocean Blue Processor Core Hero (Ref #3 style)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(148.dp)
+                .padding(horizontal = 16.dp, vertical = 8.dp)
+                .clip(RoundedCornerShape(22.dp))
+                .border(
+                    width = 1.dp,
+                    brush = Brush.verticalGradient(
+                        listOf(NeonCyan.copy(alpha = 0.55f), ElectricBlue.copy(alpha = 0.14f))
+                    ),
+                    shape = RoundedCornerShape(22.dp)
+                )
         ) {
-            Text(
-                text = "Engine",
-                style = MaterialTheme.typography.headlineMedium,
-                fontWeight = FontWeight.Bold,
-                color = com.example.ui.theme.TextPrimary
+            AsyncImage(
+                model = R.drawable.img_engine_ocean_core_1798480852312,
+                contentDescription = "Ariel Engine Core",
+                placeholder = previewPainter,
+                error = previewPainter,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
             )
-            Text(
-                text = "Kontrol performa, downscale, kompilasi & diagnosa",
-                style = MaterialTheme.typography.bodySmall,
-                color = com.example.ui.theme.TextMuted
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.horizontalGradient(
+                            0.0f to ObsidianBlack.copy(alpha = 0.90f),
+                            0.55f to ObsidianBlack.copy(alpha = 0.45f),
+                            1.0f to ObsidianBlack.copy(alpha = 0.18f)
+                        )
+                    )
             )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            0.0f to Color.Transparent,
+                            1.0f to Color(0xCC040B14)
+                        )
+                    )
+            )
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Text(
+                    text = "ARIEL ENGINE",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = com.example.ui.theme.TextPrimary,
+                    letterSpacing = 1.4.sp
+                )
+                Text(
+                    text = "Kontrol performa, downscale, Dex2OAT & diagnosa real-time",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(12.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(ObsidianBlack.copy(alpha = 0.65f))
+                    .border(
+                        0.8.dp,
+                        if (shizukuReady) com.example.ui.theme.ThermalGood.copy(alpha = 0.6f)
+                        else com.example.ui.theme.ThermalWarm.copy(alpha = 0.5f),
+                        RoundedCornerShape(50)
+                    )
+                    .padding(horizontal = 10.dp, vertical = 4.dp)
+            ) {
+                Text(
+                    text = if (shizukuReady) "ENGINE READY" else "MODE TERBATAS",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (shizukuReady) com.example.ui.theme.ThermalGood else com.example.ui.theme.ThermalWarm
+                )
+            }
         }
 
         val tabAccents = listOf(
@@ -154,7 +233,7 @@ fun EngineHubScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 8.dp),
+                .padding(horizontal = 16.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             tabs.forEachIndexed { idx, label ->
@@ -164,12 +243,28 @@ fun EngineHubScreen(
                     modifier = Modifier
                         .minimumInteractiveComponentSize()
                         .height(38.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(if (active) accent.copy(alpha = 0.16f) else CarbonSurface)
+                        .clip(RoundedCornerShape(13.dp))
+                        .background(
+                            if (active) {
+                                Brush.verticalGradient(
+                                    listOf(accent.copy(alpha = 0.28f), accent.copy(alpha = 0.10f))
+                                )
+                            } else {
+                                Brush.verticalGradient(
+                                    listOf(Color(0xFF0C2038), CarbonSurface)
+                                )
+                            }
+                        )
                         .border(
-                            width = if (active) 0.9.dp else 0.6.dp,
-                            color = if (active) accent.copy(alpha = 0.6f) else com.example.ui.theme.HairlineBorder,
-                            shape = RoundedCornerShape(12.dp)
+                            width = if (active) 1.05.dp else 0.75.dp,
+                            brush = Brush.verticalGradient(
+                                if (active) {
+                                    listOf(accent.copy(alpha = 0.85f), accent.copy(alpha = 0.30f))
+                                } else {
+                                    listOf(ElectricBlue.copy(alpha = 0.20f), ElectricBlue.copy(alpha = 0.05f))
+                                }
+                            ),
+                            shape = RoundedCornerShape(13.dp)
                         )
                         .clickable {
                             haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)

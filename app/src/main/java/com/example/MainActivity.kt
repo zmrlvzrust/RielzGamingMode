@@ -193,6 +193,7 @@ private fun ArielGamingRoot(viewModel: MainViewModel) {
     val activeConfigText by viewModel.activeConfigText.collectAsStateWithLifecycle()
     val configStatusLog by viewModel.configStatusLog.collectAsStateWithLifecycle()
     val configBusy by viewModel.configBusy.collectAsStateWithLifecycle()
+    val appliedPresetId by viewModel.appliedPresetId.collectAsStateWithLifecycle()
     val downscaleLog by viewModel.downscaleLog.collectAsStateWithLifecycle()
     val shellExecutionLog by viewModel.shellExecutionLog.collectAsStateWithLifecycle()
     val ramCleanLog by viewModel.ramCleanLog.collectAsStateWithLifecycle()
@@ -280,31 +281,31 @@ private fun ArielGamingRoot(viewModel: MainViewModel) {
             drawRect(
                 brush = Brush.radialGradient(
                     colors = listOf(
-                        thermalAuraTarget.copy(alpha = 0.14f + auraPulse * 0.05f),
+                        thermalAuraTarget.copy(alpha = 0.20f + auraPulse * 0.07f),
                         Color.Transparent
                     ),
-                    center = Offset(size.width * 0.5f, size.height * 0.04f),
-                    radius = size.maxDimension * 0.62f
+                    center = Offset(size.width * 0.5f, size.height * 0.02f),
+                    radius = size.maxDimension * 0.68f
                 )
             )
             drawRect(
                 brush = Brush.radialGradient(
                     colors = listOf(
-                        com.example.ui.theme.AccentIris.copy(alpha = 0.08f + (1f - auraPulse) * 0.04f),
+                        com.example.ui.theme.NeonCyanDim.copy(alpha = 0.16f + (1f - auraPulse) * 0.05f),
                         Color.Transparent
                     ),
-                    center = Offset(size.width * 0.88f, size.height * 0.86f),
-                    radius = size.maxDimension * 0.52f
+                    center = Offset(size.width * 0.88f, size.height * 0.88f),
+                    radius = size.maxDimension * 0.58f
                 )
             )
             drawRect(
                 brush = Brush.radialGradient(
                     colors = listOf(
-                        com.example.ui.theme.AccentTeal.copy(alpha = 0.05f + auraPulse * 0.03f),
+                        com.example.ui.theme.AccentEmerald.copy(alpha = 0.08f + auraPulse * 0.04f),
                         Color.Transparent
                     ),
-                    center = Offset(size.width * 0.12f, size.height * 0.55f),
-                    radius = size.maxDimension * 0.44f
+                    center = Offset(size.width * 0.10f, size.height * 0.52f),
+                    radius = size.maxDimension * 0.46f
                 )
             )
         }
@@ -382,8 +383,8 @@ private fun ArielGamingRoot(viewModel: MainViewModel) {
                                     BackHandler { activeSubRoute = null }
                                     Column(Modifier.fillMaxSize()) {
                                         SubScreenTopBar(
-                                            title = "FrameGen RecordSafe",
-                                            subtitle = "Preset multiplier, Flow & Shader aman untuk rekam & live",
+                                            title = "FrameGen Preview",
+                                            subtitle = "Probe hardware asli & simulasi jeda interpolasi",
                                             onBack = { activeSubRoute = null }
                                         )
                                         FrameGenScreen(
@@ -530,6 +531,7 @@ private fun ArielGamingRoot(viewModel: MainViewModel) {
                                         activeConfigText = activeConfigText,
                                         configStatusLog = configStatusLog,
                                         configBusy = configBusy,
+                                        appliedPresetId = appliedPresetId,
                                         onSelectTarget = { viewModel.selectConfigTarget(it) },
                                         onScanGamePaths = { pkg, name -> viewModel.scanGameConfigPaths(pkg, name) },
                                         onSaveCustomTarget = { pkg, lbl, cfg, log ->
@@ -539,7 +541,7 @@ private fun ArielGamingRoot(viewModel: MainViewModel) {
                                         onLoadFile = { t, f -> viewModel.loadConfigFile(t, f) },
                                         onSaveFile = { t, f, txt, bak -> viewModel.saveConfigFile(t, f, txt, bak) },
                                         onDeleteFile = { t, f -> viewModel.deleteConfigFile(t, f) },
-                                        onApplyPreset = { t, p, sp -> viewModel.applyConfigPreset(t, p, sp) },
+                                        onApplyPreset = { t, p -> viewModel.applyConfigPreset(t, p) },
                                         onApplyPatches = { t, list -> viewModel.applyGraphicPatches(t, list) },
                                         onImportZipUri = { uri, t -> viewModel.importZipUriToGame(uri, t) },
                                         onCopiedMessage = { viewModel.showBanner(it) },
@@ -653,13 +655,27 @@ private fun FloatingBottomDockWithTerminal(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // Quiet matte frosted dock pill
+        // Luxury frosted obsidian dock pill
         Row(
             modifier = Modifier
                 .weight(1f)
-                .clip(RoundedCornerShape(28.dp))
-                .background(CarbonSurface.copy(alpha = 0.96f))
-                .border(0.6.dp, GlassStroke, RoundedCornerShape(28.dp))
+                .clip(RoundedCornerShape(30.dp))
+                .background(
+                    Brush.verticalGradient(
+                        listOf(
+                            Color(0xFF0E253F).copy(alpha = 0.96f),
+                            CarbonSurface.copy(alpha = 0.97f),
+                            Color(0xFF050F1D).copy(alpha = 0.98f)
+                        )
+                    )
+                )
+                .border(
+                    width = 0.95.dp,
+                    brush = Brush.verticalGradient(
+                        listOf(NeonCyan.copy(alpha = 0.34f), ElectricBlue.copy(alpha = 0.08f))
+                    ),
+                    shape = RoundedCornerShape(30.dp)
+                )
                 .padding(horizontal = 6.dp, vertical = 5.dp),
             horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically
@@ -676,7 +692,7 @@ private fun FloatingBottomDockWithTerminal(
                 val interaction = remember { MutableInteractionSource() }
                 val pressScale = rememberPressScale(interaction)
                 val bg by animateColorAsState(
-                    if (selected) tabAccent.copy(alpha = 0.14f) else Color.Transparent,
+                    if (selected) tabAccent.copy(alpha = 0.16f) else Color.Transparent,
                     spring(),
                     label = "dockBg"
                 )
@@ -692,9 +708,13 @@ private fun FloatingBottomDockWithTerminal(
                         .scale(pressScale)
                         .clip(RoundedCornerShape(22.dp))
                         .background(bg)
+                        .then(
+                            if (selected) Modifier.border(0.7.dp, tabAccent.copy(alpha = 0.35f), RoundedCornerShape(22.dp))
+                            else Modifier
+                        )
                         .clickable(
                             interactionSource = interaction,
-                            indication = androidx.compose.material3.ripple(color = tabAccent.copy(alpha = 0.18f)),
+                            indication = androidx.compose.material3.ripple(color = tabAccent.copy(alpha = 0.22f)),
                             onClick = {
                                 haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
                                 onSelectTab(tab)
@@ -713,7 +733,7 @@ private fun FloatingBottomDockWithTerminal(
                     )
                     Box(
                         modifier = Modifier
-                            .size(width = if (selected) 14.dp else 4.dp, height = 2.5.dp)
+                            .size(width = if (selected) 16.dp else 4.dp, height = 2.5.dp)
                             .clip(CircleShape)
                             .background(if (selected) tabAccent else Color.Transparent)
                     )
@@ -721,23 +741,32 @@ private fun FloatingBottomDockWithTerminal(
             }
         }
 
-        // Detached QuickShell circular button
+        // Detached QuickShell orbital glowing button
         val termInteraction = remember { MutableInteractionSource() }
         val termScale = rememberPressScale(termInteraction)
         Box(
             modifier = Modifier
                 .scale(termScale)
-                .size(54.dp)
+                .size(56.dp)
                 .clip(CircleShape)
-                .background(if (isTerminalActive) NeonCyan else CarbonSurface.copy(alpha = 0.96f))
+                .background(
+                    if (isTerminalActive) {
+                        Brush.linearGradient(listOf(NeonCyan, com.example.ui.theme.NeonCyanDim))
+                    } else {
+                        Brush.verticalGradient(listOf(Color(0xFF0F2B49), CarbonSurface))
+                    }
+                )
                 .border(
-                    width = if (isTerminalActive) 0.dp else 0.8.dp,
-                    color = if (isTerminalActive) Color.Transparent else NeonCyan.copy(alpha = 0.45f),
+                    width = 1.05.dp,
+                    brush = Brush.verticalGradient(
+                        if (isTerminalActive) listOf(Color.White.copy(alpha = 0.72f), NeonCyan)
+                        else listOf(NeonCyan.copy(alpha = 0.76f), ElectricBlue.copy(alpha = 0.24f))
+                    ),
                     shape = CircleShape
                 )
                 .clickable(
                     interactionSource = termInteraction,
-                    indication = androidx.compose.material3.ripple(color = NeonCyan.copy(alpha = 0.22f)),
+                    indication = androidx.compose.material3.ripple(color = NeonCyan.copy(alpha = 0.25f)),
                     onClick = {
                         haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
                         onTapQuickShell()
