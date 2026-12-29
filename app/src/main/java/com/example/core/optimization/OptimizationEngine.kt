@@ -275,127 +275,116 @@ class OptimizationEngine(
             }
         }
 
-        // 4. Preset-specific safe system actions
-        when (preset) {
-            PerformancePreset.BATTERY_SAVER -> {
-                if (shizukuReady) {
-                    val currentPeakRaw = shizukuBridge.getPeakRefreshRate()?.trim().orEmpty()
-                    val currentPeak = currentPeakRaw.toFloatOrNull()
-                    if (currentPeak == null || currentPeak > 61f) {
-                        val orig = currentPeakRaw.ifBlank { "null" }
-                        val rrRes = shizukuBridge.setPeakRefreshRate(60f)
-                        if (rrRes.isSuccess) {
-                            repository.saveSnapshot(
-                                RestoreSnapshotEntity(
-                                    key = "peak_refresh_rate",
-                                    label = "Peak Refresh Rate (Battery Saver)",
-                                    originalValue = orig,
-                                    appliedValue = "60.0"
-                                )
-                            )
-                            items += OptimizationReportItem(
-                                title = "Refresh Rate 60Hz",
-                                detail = "Dibatasi sementara ke 60Hz untuk menghemat daya & suhu (pulih otomatis saat berhenti).",
-                                succeeded = true,
-                                requiresShizuku = true
-                            )
-                        } else {
-                            items += OptimizationReportItem(
-                                title = "Refresh Rate 60Hz",
-                                detail = "Tidak diterapkan: ${rrRes.exceptionOrNull()?.message ?: "diabaikan sistem"}",
-                                succeeded = false,
-                                requiresShizuku = true
-                            )
-                        }
-                    } else {
-                        items += OptimizationReportItem(
-                            title = "Refresh Rate 60Hz",
-                            detail = "Layar sudah berjalan di ${currentPeak.toInt()}Hz (hemat daya).",
-                            succeeded = true
+        // 4. Preset-specific safe display actions
+        if (preset == PerformancePreset.BATTERY_SAVER && shizukuReady) {
+            val currentPeakRaw = shizukuBridge.getPeakRefreshRate()?.trim().orEmpty()
+            val currentPeak = currentPeakRaw.toFloatOrNull()
+            if (currentPeak == null || currentPeak > 61f) {
+                val orig = currentPeakRaw.ifBlank { "null" }
+                val rrRes = shizukuBridge.setPeakRefreshRate(60f)
+                if (rrRes.isSuccess) {
+                    repository.saveSnapshot(
+                        RestoreSnapshotEntity(
+                            key = "peak_refresh_rate",
+                            label = "Peak Refresh Rate (Battery Saver)",
+                            originalValue = orig,
+                            appliedValue = "60.0"
                         )
-                    }
-                }
-            }
-
-            PerformancePreset.BALANCED -> {
-                val candidates = gamesManager.getRecentBackgroundCandidates(protectedPackages)
-                if (candidates.isNotEmpty()) {
-                    var trimmed = 0
-                    candidates.take(3).forEach { pkg ->
-                        try {
-                            activityManager.killBackgroundProcesses(pkg)
-                            trimmed++
-                        } catch (_: Throwable) {
-                            // Ignore individual restriction
-                        }
-                    }
-                    items += OptimizationReportItem(
-                        title = "Gentle RAM Trim",
-                        detail = "Membersihkan proses idle ringan ($trimmed aplikasi, tanpa force-stop keras).",
-                        succeeded = trimmed > 0
                     )
-                }
-            }
-
-            PerformancePreset.PERFORMANCE, PerformancePreset.EXTREME_PERFORMANCE -> {
-                val maxTrimCount = if (preset == PerformancePreset.EXTREME_PERFORMANCE) 12 else 6
-                val candidates = gamesManager.getRecentBackgroundCandidates(protectedPackages)
-                if (candidates.isEmpty()) {
                     items += OptimizationReportItem(
-                        title = "Background RAM Trim",
-                        detail = if (!gamesManager.hasUsageStatsPermission()) {
-                            "Izinkan Usage Access di Pengaturan untuk mendeteksi aplikasi background."
-                        } else {
-                            "Tidak ada aplikasi background non-prioritas yang idle."
-                        },
-                        succeeded = false
+                        title = "Refresh Rate 60Hz",
+                        detail = "Dibatasi sementara ke 60Hz untuk menghemat daya & suhu (pulih otomatis saat berhenti).",
+                        succeeded = true,
+                        requiresShizuku = true
                     )
                 } else {
-                    var stopped = 0
-                    candidates.take(maxTrimCount).forEach { pkg ->
-                        val ok = if (shizukuReady) {
-                            shizukuBridge.forceStopBackgroundApp(pkg).isSuccess
-                        } else {
-                            try {
-                                activityManager.killBackgroundProcesses(pkg)
-                                true
-                            } catch (_: Throwable) {
-                                false
-                            }
-                        }
-                        if (ok) stopped++
-                    }
                     items += OptimizationReportItem(
-                        title = if (preset == PerformancePreset.EXTREME_PERFORMANCE) "Extreme RAM Trim" else "Safe RAM Trim",
-                        detail = "Membersihkan $stopped/$maxTrimCount maks. aplikasi idle (${if (shizukuReady) "Shizuku force-stop" else "killBackgroundProcesses"}).",
-                        succeeded = stopped > 0
+                        title = "Refresh Rate 60Hz",
+                        detail = "Tidak diterapkan: ${rrRes.exceptionOrNull()?.message ?: "diabaikan sistem"}",
+                        succeeded = false,
+                        requiresShizuku = true
                     )
                 }
+            } else {
+                items += OptimizationReportItem(
+                    title = "Refresh Rate 60Hz",
+                    detail = "Layar sudah berjalan di ${currentPeak.toInt()}Hz (hemat daya).",
+                    succeeded = true
+                )
+            }
+        }
 
-                // Extreme preset also runs safe pm trim-caches 999G via Shizuku
-                if (preset == PerformancePreset.EXTREME_PERFORMANCE) {
-                    if (shizukuReady) {
-                        val trimRes = shizukuBridge.trimAppCaches()
-                        items += OptimizationReportItem(
-                            title = "Cache Trim (999G & sync)",
-                            detail = if (trimRes.isSuccess) {
-                                "Cache aplikasi sampah dibersihkan via Shizuku (drop_caches kernel tetap butuh root)."
-                            } else {
-                                "Gagal trim cache: ${trimRes.exceptionOrNull()?.message ?: "unknown"}"
-                            },
-                            succeeded = trimRes.isSuccess,
-                            requiresShizuku = true
-                        )
-                    } else {
-                        items += OptimizationReportItem(
-                            title = "Cache Trim (999G & sync)",
-                            detail = "Dilewati — hubungkan Shizuku untuk menjalankan pm trim-caches 999G.",
-                            succeeded = false,
-                            requiresShizuku = true
-                        )
+        // 5. Always trim app caches on Gaming Mode start (repeats every 10 min while active)
+        if (shizukuReady) {
+            val trimRes = shizukuBridge.trimAppCaches()
+            items += OptimizationReportItem(
+                title = "Cache Trim Awal (999G)",
+                detail = if (trimRes.isSuccess) {
+                    "Cache latar belakang dibersihkan & akan diulang tiap 10 menit selama Gaming Mode aktif."
+                } else {
+                    "Gagal trim cache: ${trimRes.exceptionOrNull()?.message ?: "unknown"}"
+                },
+                succeeded = trimRes.isSuccess,
+                requiresShizuku = true
+            )
+        } else {
+            items += OptimizationReportItem(
+                title = "Cache Trim Awal (999G)",
+                detail = "Dilewati — hubungkan Shizuku untuk menjalankan pm trim-caches 999G.",
+                succeeded = false,
+                requiresShizuku = true
+            )
+        }
+
+        // 6. Clean ALL non-whitelisted running background apps
+        // Mandatory whitelist only: SystemUI, Launcher, Keyboard, Shizuku, Wi-Fi/Phone, GMS, Ariel, Target Game, XArena Infinix
+        val mandatoryWhitelist = gamesManager.getDynamicCriticalPackages(selectedGamePkg)
+        val runningCandidates = if (shizukuReady) {
+            val fromDumpsys = shizukuBridge.listRunningProcessPackages()
+            val merged = (fromDumpsys + gamesManager.getRecentBackgroundCandidates(mandatoryWhitelist)).distinct()
+            merged.filter { pkg ->
+                pkg !in mandatoryWhitelist &&
+                    pkg != selectedGamePkg &&
+                    !gamesManager.isCriticalSystemPackage(pkg)
+            }
+        } else {
+            gamesManager.getRecentBackgroundCandidates(mandatoryWhitelist).filter { pkg ->
+                pkg !in mandatoryWhitelist &&
+                    pkg != selectedGamePkg &&
+                    !gamesManager.isCriticalSystemPackage(pkg)
+            }
+        }
+
+        if (runningCandidates.isEmpty()) {
+            items += OptimizationReportItem(
+                title = "Background RAM Clean",
+                detail = if (!shizukuReady && !gamesManager.hasUsageStatsPermission()) {
+                    "Hubungkan Shizuku (atau izinkan Usage Access) untuk memindai semua app di RAM."
+                } else {
+                    "Tidak ada aplikasi latar belakang di luar whitelist wajib."
+                },
+                succeeded = false
+            )
+        } else {
+            var stopped = 0
+            runningCandidates.forEach { pkg ->
+                val ok = if (shizukuReady) {
+                    shizukuBridge.forceStopBackgroundApp(pkg).isSuccess
+                } else {
+                    try {
+                        activityManager.killBackgroundProcesses(pkg)
+                        true
+                    } catch (_: Throwable) {
+                        false
                     }
                 }
+                if (ok) stopped++
             }
+            items += OptimizationReportItem(
+                title = "Background RAM Clean",
+                detail = "Menghentikan $stopped/${runningCandidates.size} app latar (${if (shizukuReady) "Shizuku force-stop" else "killBackgroundProcesses"}). SystemUI, Launcher, Keyboard, Shizuku, Wi-Fi/Telepon, Ariel, Game & XArena aman.",
+                succeeded = stopped > 0
+            )
         }
 
         return OptimizationReport(

@@ -114,6 +114,12 @@ class HardwareTelemetryMonitor(
     private var prevTxBytes: Long = -1L
     private var prevSampleTimeMs: Long = 0L
     private var lastPingMs: Int? = null
+    private var gpuDirectProbed = false
+    private var cachedGpuUtilPath: String? = null
+    private var cachedGpuClkPath: String? = null
+    private var gpuShizukuAttempted = false
+    private var gpuShizukuSupported = false
+    private var lastShizukuReadyForGpu = false
 
     suspend fun sample(
         warmThreshold: Float = 38f,
@@ -152,10 +158,8 @@ class HardwareTelemetryMonitor(
         }
         val cpuTemp = readCpuThermalTempC()
 
-        // 3. GPU optional read-only sysfs (usually restricted on non-root)
-        val gpuBusy = readGpuBusyPercent()
-        val gpuClock = readSysInt("/sys/class/kgsl/kgsl-3d0/clock_mhz")
-            ?: readSysInt("/sys/class/kgsl/kgsl-3d0/gpuclk")?.div(1_000_000)
+        // 3. GPU telemetry: MediaTek/Mali & Adreno sysfs with one-time caching + Shizuku fallback
+        val (gpuBusy, gpuClock) = readGpuMetrics()
 
         // 4. Battery & Power (Voltage * Current)
         val batteryIntent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
@@ -359,10 +363,90 @@ class HardwareTelemetryMonitor(
         return null
     }
 
-    private fun readGpuBusyPercent(): Float? {
-        val text = tryReadFile("/sys/class/kgsl/kgsl-3d0/gpu_busy_percentage") ?: return null
-        val cleaned = text.replace("%", "").trim()
-        return cleaned.toFloatOrNull()?.coerceIn(0f, 100f)
+    private suspend fun readGpuMetrics(): Pair<Float?, Int?> {
+        val shizukuReady = shizukuBridge.status.value.isReady
+        if (shizukuReady && !lastShizukuReadyForGpu) {
+            gpuShizukuAttempted = false
+        }
+        lastShizukuReadyForGpu = shizukuReady
+
+        if (!gpuDirectProbed) {
+            val utilCandidates = listOf(
+                "/sys/module/ged/parameters/gpu_loading",
+                "/sys/class/misc/mali0/device/utilization",
+                "/proc/mali/utilization",
+                "/sys/kernel/gpu/gpu_busy",
+                "/sys/devices/platform/13000000.mali/utilization",
+                "/sys/class/kgsl/kgsl-3d0/gpu_busy_percentage"
+            )
+            val clkCandidates = listOf(
+                "/sys/class/misc/mali0/device/clock",
+                "/proc/gpufreqv2/gpufreq_status",
+                "/proc/gpufreq/gpufreq_var_dump",
+                "/sys/kernel/gpu/gpu_clock",
+                "/sys/class/kgsl/kgsl-3d0/clock_mhz",
+                "/sys/class/kgsl/kgsl-3d0/gpuclk"
+            )
+            cachedGpuUtilPath = utilCandidates.firstOrNull { path ->
+                tryReadFile(path)?.let { parseGpuUtilValue(it) } != null
+            }
+            cachedGpuClkPath = clkCandidates.firstOrNull { path ->
+                tryReadFile(path)?.let { parseGpuClockMhzValue(path, it) } != null
+            }
+            gpuDirectProbed = true
+        }
+
+        var busy = cachedGpuUtilPath?.let { path ->
+            tryReadFile(path)?.let { parseGpuUtilValue(it) }
+        }
+        var clk = cachedGpuClkPath?.let { path ->
+            tryReadFile(path)?.let { parseGpuClockMhzValue(path, it) }
+        }
+
+        if ((busy == null || clk == null) && shizukuReady && (!gpuShizukuAttempted || gpuShizukuSupported)) {
+            gpuShizukuAttempted = true
+            val probe = shizukuBridge.readGpuProbe().orEmpty()
+            var anyFound = false
+            probe.lineSequence().forEach { line ->
+                val idx = line.indexOf('=')
+                if (idx <= 0) return@forEach
+                val key = line.substring(0, idx).trim()
+                val value = line.substring(idx + 1).trim()
+                when (key) {
+                    "UTIL" -> if (busy == null) {
+                        busy = value.toFloatOrNull()?.coerceIn(0f, 100f)
+                        if (busy != null) anyFound = true
+                    }
+                    "CLK" -> if (clk == null) {
+                        clk = value.toIntOrNull()?.takeIf { it in 50..3500 }
+                        if (clk != null) anyFound = true
+                    }
+                }
+            }
+            if (anyFound) gpuShizukuSupported = true
+        }
+
+        return busy to clk
+    }
+
+    private fun parseGpuUtilValue(raw: String): Float? {
+        val direct = raw.replace("%", "").trim().toFloatOrNull()
+        if (direct != null && direct in 0f..100f) return direct
+        val m = Regex("(?:loading|util|busy|load)[^0-9]{0,12}(\\d{1,3})", RegexOption.IGNORE_CASE).find(raw)
+        return m?.groupValues?.getOrNull(1)?.toFloatOrNull()?.takeIf { it in 0f..100f }
+    }
+
+    private fun parseGpuClockMhzValue(path: String, raw: String): Int? {
+        val freqMatch = Regex("(?:cur_freq|freq)\\s*[:=]\\s*(\\d+)", RegexOption.IGNORE_CASE).find(raw)
+        val rawNum = freqMatch?.groupValues?.getOrNull(1)?.toLongOrNull()
+            ?: Regex("(\\d{2,10})").find(raw)?.groupValues?.getOrNull(1)?.toLongOrNull()
+            ?: return null
+        return when {
+            path.endsWith("clock_mhz") -> rawNum.toInt()
+            rawNum > 10_000_000L -> (rawNum / 1_000_000L).toInt()
+            rawNum > 10_000L -> (rawNum / 1_000L).toInt()
+            else -> rawNum.toInt()
+        }.takeIf { it in 50..3500 }
     }
 
     private fun readSysInt(path: String): Int? = tryReadFile(path)?.trim()?.toIntOrNull()

@@ -570,28 +570,33 @@ class FloatingHudService : Service() {
         val toolRow1 = horizontalRow()
         toolRow1.addView(actionTile("Bersih RAM", COLOR_EMERALD, d) {
             scope.launch {
-                val protectedSet = app.container.repository.protectedApps.firstOrNull()
-                    ?.map { it.packageName }?.toSet().orEmpty()
                 val selGamePkg = app.container.repository.settings.firstOrNull()?.selectedGamePackage
-                val dynamicProtected = protectedSet +
-                    app.container.gamesManager.getDynamicCriticalPackages(selGamePkg)
-                val cands = app.container.gamesManager.getRecentBackgroundCandidates(dynamicProtected)
-                    .filter { !app.container.gamesManager.isCriticalSystemPackage(it) }
+                val mandatoryWhitelist = app.container.gamesManager.getDynamicCriticalPackages(selGamePkg)
+                val shizukuReady = app.container.shizukuBridge.status.value.isReady
+                val cands = if (shizukuReady) {
+                    app.container.shizukuBridge.trimAppCaches()
+                    val activeProcs = app.container.shizukuBridge.listRunningProcessPackages()
+                    (activeProcs + app.container.gamesManager.getRecentBackgroundCandidates(mandatoryWhitelist)).distinct()
+                        .filter { it !in mandatoryWhitelist && it != selGamePkg && !app.container.gamesManager.isCriticalSystemPackage(it) }
+                } else {
+                    app.container.gamesManager.getRecentBackgroundCandidates(mandatoryWhitelist)
+                        .filter { it !in mandatoryWhitelist && it != selGamePkg && !app.container.gamesManager.isCriticalSystemPackage(it) }
+                }
                 if (cands.isEmpty()) {
-                    toast("Tidak ada app latar aman (cek izin Usage Access)")
+                    toast(if (shizukuReady) "Cache dibersihkan • RAM sudah lega" else "Hubungkan Shizuku / Usage Access")
                     return@launch
                 }
                 val am = getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
                 var n = 0
-                cands.take(6).forEach { pkg ->
-                    val ok = if (app.container.shizukuBridge.status.value.isReady) {
+                cands.forEach { pkg ->
+                    val ok = if (shizukuReady) {
                         app.container.shizukuBridge.forceStopBackgroundApp(pkg).isSuccess
                     } else {
                         runCatching { am.killBackgroundProcesses(pkg) }.isSuccess
                     }
                     if (ok) n++
                 }
-                toast("Memori dibersihkan: $n app (app dilindungi aman)")
+                toast("Bersih: $n app + cache (XArena & sistem aman)")
             }
         })
         val netBtn = actionTile("Cek Ping", COLOR_TEAL, d) {
@@ -816,9 +821,29 @@ class FloatingHudService : Service() {
         }
 
         // Update 3x2 luxury telemetry chips
+        val fpsTag = when {
+            snap.fpsSourceLabel.startsWith("SF") -> "FPS • SF"
+            snap.fpsSourceLabel.startsWith("GFX") -> "FPS • GFX"
+            else -> "FPS"
+        }
+        (metricTileFps?.getChildAt(0) as? TextView)?.text = fpsTag
         metricFpsValue?.text = snap.measuredAppFps?.let { "${it.toInt()}" } ?: "N/A"
         metricCpuValue?.text = snap.cpuUsagePercent?.let { "${it.toInt()}%" } ?: "N/A"
-        metricGpuValue?.text = snap.gpuUsagePercent?.let { "${it.toInt()}%" } ?: "N/A"
+        val gpuLabelView = metricTileGpu?.getChildAt(0) as? TextView
+        when {
+            snap.gpuUsagePercent != null -> {
+                gpuLabelView?.text = "GPU"
+                metricGpuValue?.text = "${snap.gpuUsagePercent.toInt()}%"
+            }
+            snap.gpuClockMhz != null -> {
+                gpuLabelView?.text = "GPU MHz"
+                metricGpuValue?.text = "${snap.gpuClockMhz}"
+            }
+            else -> {
+                gpuLabelView?.text = "GPU"
+                metricGpuValue?.text = "N/A"
+            }
+        }
         metricRamValue?.text = "${snap.ramUsagePercent.toInt()}%"
         metricTempValue?.text = "${"%.1f".format(snap.batteryTempC)}°"
         metricTempValue?.setTextColor(tempColor)

@@ -58,4 +58,7 @@ interface IArielUserService {
     String listGameDataDir(String packageName) = 44;
     String extractZipToGameData(String zipSourcePath, String targetDir) = 45;
     String scanGameConfigDirs(String packageName) = 46;
+    String readSurfaceFlingerLatency(String packageName) = 47;
+    String readGpuProbe() = 48;
+    String listRunningProcessPackages() = 49;
 }

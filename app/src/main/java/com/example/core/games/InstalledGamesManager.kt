@@ -290,6 +290,14 @@ class InstalledGamesManager(private val context: Context) {
             lower == "com.oppo.launcher" ||
             lower == "com.vivo.launcher" ||
             lower.startsWith("com.transsion.launcher") ||
+            lower.startsWith("com.transsion.hilauncher") ||
+            lower.startsWith("com.transsion.itel.launcher") ||
+            lower.startsWith("com.transsion.gamespace") ||
+            lower.startsWith("com.transsion.xarena") ||
+            lower.startsWith("com.transsion.gamemode") ||
+            lower.startsWith("com.transsion.gameassistant") ||
+            lower.startsWith("com.transsion.gameboost") ||
+            lower.startsWith("com.transsion.gaming") ||
             lower == "com.google.android.gms" ||
             lower == "com.google.android.gsf" ||
             lower.contains("inputmethod") ||

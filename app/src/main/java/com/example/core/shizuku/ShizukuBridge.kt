@@ -599,6 +599,17 @@ class ShizukuBridge(private val context: Context) {
     suspend fun readGfxFrameStats(pkg: String): String? =
         runService { it.readGfxFrameStats(pkg) }
 
+    suspend fun readSurfaceFlingerLatency(pkg: String): String? =
+        runService { it.readSurfaceFlingerLatency(pkg) }
+
+    suspend fun readGpuProbe(): String? =
+        runService { it.readGpuProbe() }
+
+    suspend fun listRunningProcessPackages(): List<String> {
+        val raw = runService { it.listRunningProcessPackages() } ?: return emptyList()
+        return raw.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.distinct().toList()
+    }
+
     suspend fun setDndEnabled(enabled: Boolean): Result<String> =
         runServiceResult { it.setDndEnabled(enabled) }
 

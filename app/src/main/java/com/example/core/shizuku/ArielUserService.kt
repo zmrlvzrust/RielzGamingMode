@@ -411,6 +411,162 @@ class ArielUserService : IArielUserService.Stub {
         }
     }
 
+    override fun readSurfaceFlingerLatency(packageName: String): String {
+        if (!pkgRegex.matches(packageName)) return "ERROR: Invalid package"
+        val listOut = exec(arrayOf("dumpsys", "SurfaceFlinger", "--list"), timeoutSec = 8, maxChars = 64_000)
+        if (listOut.isBlank() || listOut.startsWith("ERROR:")) return "ERROR: SurfaceFlinger list unavailable"
+        val matchingLayers = listOut.lineSequence()
+            .map { it.trim() }
+            .filter { it.contains(packageName, ignoreCase = true) }
+            .filter {
+                !it.contains("Wallpaper", ignoreCase = true) &&
+                    !it.contains("Splash Screen", ignoreCase = true) &&
+                    !it.contains("SnapshotStartingWindow", ignoreCase = true)
+            }
+            .toList()
+        if (matchingLayers.isEmpty()) return "ERROR: No active SurfaceFlinger layer for $packageName"
+        // Prioritize SurfaceView / BLAST / game rendering layers over container wrappers
+        val ranked = matchingLayers.sortedByDescending { layer ->
+            var score = 0
+            if (layer.contains("SurfaceView", ignoreCase = true)) score += 10
+            if (layer.contains("BLAST", ignoreCase = true)) score += 6
+            if (layer.contains("#", ignoreCase = true)) score += 2
+            if (layer.contains("Background", ignoreCase = true)) score -= 5
+            if (layer.contains("Dim", ignoreCase = true)) score -= 8
+            if (layer.contains("Bounds", ignoreCase = true)) score -= 6
+            score
+        }
+        // Try top candidates until one returns actual frame timestamps (> 2 lines)
+        for (layer in ranked.take(4)) {
+            val out = exec(arrayOf("dumpsys", "SurfaceFlinger", "--latency", layer), timeoutSec = 6, maxChars = 32_000)
+            val lines = out.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
+            if (lines.size >= 5) {
+                val hasValidFrame = lines.drop(1).any { row ->
+                    val parts = row.split('\t')
+                    val actual = parts.getOrNull(1)?.toLongOrNull() ?: 0L
+                    actual > 0L && actual < Long.MAX_VALUE
+                }
+                if (hasValidFrame) {
+                    return "LAYER:$layer\n$out"
+                }
+            }
+        }
+        return "ERROR: No valid frame timestamps for $packageName"
+    }
+
+    private var gpuProbeDone = false
+    private var cachedGpuUtilPath: String? = null
+    private var cachedGpuClkPath: String? = null
+
+    override fun readGpuProbe(): String {
+        val utilPaths = if (gpuProbeDone) {
+            listOfNotNull(cachedGpuUtilPath)
+        } else {
+            listOf(
+                "/sys/module/ged/parameters/gpu_loading",
+                "/sys/class/misc/mali0/device/utilization",
+                "/proc/mali/utilization",
+                "/sys/kernel/gpu/gpu_busy",
+                "/sys/devices/platform/13000000.mali/utilization",
+                "/sys/class/kgsl/kgsl-3d0/gpu_busy_percentage"
+            )
+        }
+        val clkPaths = if (gpuProbeDone) {
+            listOfNotNull(cachedGpuClkPath)
+        } else {
+            listOf(
+                "/sys/class/misc/mali0/device/clock",
+                "/proc/gpufreqv2/gpufreq_status",
+                "/proc/gpufreq/gpufreq_var_dump",
+                "/sys/kernel/gpu/gpu_clock",
+                "/sys/class/kgsl/kgsl-3d0/clock_mhz",
+                "/sys/class/kgsl/kgsl-3d0/gpuclk"
+            )
+        }
+        val sb = StringBuilder()
+        for (path in utilPaths) {
+            val raw = tryReadSmallFile(path) ?: continue
+            val pct = parseGpuUtil(raw)
+            if (pct != null) {
+                cachedGpuUtilPath = path
+                sb.appendLine("UTIL_PATH=$path")
+                sb.appendLine("UTIL=$pct")
+                break
+            }
+        }
+        for (path in clkPaths) {
+            val raw = tryReadSmallFile(path) ?: continue
+            val mhz = parseGpuClockMhz(path, raw)
+            if (mhz != null && mhz > 0) {
+                cachedGpuClkPath = path
+                sb.appendLine("CLK_PATH=$path")
+                sb.appendLine("CLK=$mhz")
+                break
+            }
+        }
+        gpuProbeDone = true
+        return sb.toString().trim()
+    }
+
+    override fun listRunningProcessPackages(): String {
+        val out = exec(arrayOf("dumpsys", "activity", "processes"), timeoutSec = 10, maxChars = 128_000)
+        if (out.isBlank()) return ""
+        val found = linkedSetOf<String>()
+        val pkgListRegex = Regex("pkgList=\\{([^}]+)\\}")
+        val procRecRegex = Regex("ProcessRecord\\{[^\\s]+\\s+\\d+:([a-zA-Z0-9._]+)(?::[a-zA-Z0-9._-]+)?/u\\d+a\\d+")
+        for (line in out.lineSequence()) {
+            pkgListRegex.findAll(line).forEach { m ->
+                m.groupValues[1].split(',', ' ').forEach { tok ->
+                    val cleaned = tok.trim()
+                    if (pkgRegex.matches(cleaned)) found += cleaned
+                }
+            }
+            procRecRegex.find(line)?.groupValues?.getOrNull(1)?.let { pkg ->
+                if (pkgRegex.matches(pkg)) found += pkg
+            }
+        }
+        return found.joinToString("\n")
+    }
+
+    private fun tryReadSmallFile(path: String): String? = try {
+        val f = File(path)
+        if (f.exists() && f.canRead()) {
+            f.readText().take(2048).trim().takeIf { it.isNotEmpty() }
+        } else {
+            val res = exec(arrayOf("cat", path), timeoutSec = 3, maxChars = 2048)
+            if (res.startsWith("ERROR:") || res.startsWith("EXIT_") || res.contains("Permission denied", ignoreCase = true) || res.contains("No such file", ignoreCase = true)) {
+                null
+            } else {
+                res.trim().takeIf { it.isNotEmpty() }
+            }
+        }
+    } catch (_: Throwable) {
+        null
+    }
+
+    private fun parseGpuUtil(raw: String): Int? {
+        // Supports "65", "65 %", "gpu_loading: 65", "utilization=65"
+        val direct = raw.replace("%", "").trim().toIntOrNull()
+        if (direct != null && direct in 0..100) return direct
+        val m = Regex("(?:loading|util|busy|load)[^0-9]{0,12}(\\d{1,3})", RegexOption.IGNORE_CASE).find(raw)
+        val fromRegex = m?.groupValues?.getOrNull(1)?.toIntOrNull()
+        if (fromRegex != null && fromRegex in 0..100) return fromRegex
+        return null
+    }
+
+    private fun parseGpuClockMhz(path: String, raw: String): Int? {
+        val freqMatch = Regex("(?:cur_freq|freq)\\s*[:=]\\s*(\\d+)", RegexOption.IGNORE_CASE).find(raw)
+        val rawNum = freqMatch?.groupValues?.getOrNull(1)?.toLongOrNull()
+            ?: Regex("(\\d{2,10})").find(raw)?.groupValues?.getOrNull(1)?.toLongOrNull()
+            ?: return null
+        return when {
+            path.endsWith("clock_mhz") -> rawNum.toInt()
+            rawNum > 10_000_000L -> (rawNum / 1_000_000L).toInt() // Hz -> MHz
+            rawNum > 10_000L -> (rawNum / 1_000L).toInt() // kHz -> MHz
+            else -> rawNum.toInt()
+        }.takeIf { it in 50..3500 }
+    }
+
     private fun isSafeAndroidDataPath(path: String): Boolean {
         val norm = path.replace('\\', '/')
         if (norm.contains("..")) return false
@@ -436,6 +592,14 @@ class ArielUserService : IArielUserService.Stub {
             lower == "com.oppo.launcher" ||
             lower == "com.vivo.launcher" ||
             lower.startsWith("com.transsion.launcher") ||
+            lower.startsWith("com.transsion.hilauncher") ||
+            lower.startsWith("com.transsion.itel.launcher") ||
+            lower.startsWith("com.transsion.gamespace") ||
+            lower.startsWith("com.transsion.xarena") ||
+            lower.startsWith("com.transsion.gamemode") ||
+            lower.startsWith("com.transsion.gameassistant") ||
+            lower.startsWith("com.transsion.gameboost") ||
+            lower.startsWith("com.transsion.gaming") ||
             lower == "com.google.android.gms" ||
             lower == "com.google.android.gsf" ||
             lower.contains("inputmethod") ||

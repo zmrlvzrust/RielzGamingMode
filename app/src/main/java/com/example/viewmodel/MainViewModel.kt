@@ -27,6 +27,7 @@ import com.example.core.shizuku.ShizukuStatus
 import com.example.core.telemetry.GfxInfoFrameParser
 import com.example.core.telemetry.GpuCapabilityProbe
 import com.example.core.telemetry.GpuHardwareInfo
+import com.example.core.telemetry.SurfaceFlingerFpsParser
 import com.example.core.telemetry.TelemetryHistory
 import com.example.core.telemetry.TelemetrySnapshot
 import com.example.data.db.FrozenAppEntity
@@ -41,6 +42,7 @@ import com.example.data.prefs.FrameGenSettings
 import com.example.data.prefs.HudConfig
 import com.example.service.FloatingHudService
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -151,6 +153,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _isGamingModeActive = MutableStateFlow(false)
     val isGamingModeActive: StateFlow<Boolean> = _isGamingModeActive.asStateFlow()
+
+    private var periodicCacheTrimJob: Job? = null
+    private val fpsSmoothingWindow = ArrayDeque<Float>()
+    private var lastFpsTargetPkg: String? = null
 
     private val _activeSession = MutableStateFlow<GamingSessionActive?>(null)
     val activeSession: StateFlow<GamingSessionActive?> = _activeSession.asStateFlow()
@@ -274,18 +280,41 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
                 val activeGamePkg = (_activeSession.value?.packageName ?: cfg.selectedGamePackage)
                     ?.takeIf { it != "general.session" && it != getApplication<Application>().packageName }
+                val isExternalTarget = activeGamePkg != null && (!isAppForeground || _isGamingModeActive.value)
+
+                if (activeGamePkg != lastFpsTargetPkg) {
+                    fpsSmoothingWindow.clear()
+                    lastFpsTargetPkg = activeGamePkg
+                }
+
+                // Prefer SurfaceFlinger --latency (actual present timestamps) over gfxinfo for games like WuWa
                 val extStats = if (needsActiveSampling && activeGamePkg != null && shizukuStatus.value.isReady) {
-                    val raw = shizukuBridge.readGfxFrameStats(activeGamePkg)
-                    GfxInfoFrameParser.parse(raw)
+                    val sfRaw = shizukuBridge.readSurfaceFlingerLatency(activeGamePkg)
+                    SurfaceFlingerFpsParser.parse(sfRaw) ?: run {
+                        val gfxRaw = shizukuBridge.readGfxFrameStats(activeGamePkg)
+                        GfxInfoFrameParser.parse(gfxRaw)
+                    }
                 } else null
 
-                val effectiveFps = extStats?.fps ?: frameStats.fps
+                // Smooth external game FPS over last 3 samples to eliminate jitter
+                val smoothedExtFps = if (extStats != null) {
+                    fpsSmoothingWindow.addLast(extStats.fps)
+                    if (fpsSmoothingWindow.size > 3) fpsSmoothingWindow.removeFirst()
+                    fpsSmoothingWindow.average().toFloat()
+                } else {
+                    fpsSmoothingWindow.clear()
+                    null
+                }
+
+                // NEVER silently fall back to Ariel's own FrameMetrics when targeting an external game!
+                val allowLocalWindowFps = !isExternalTarget && isAppForeground
+                val effectiveFps = smoothedExtFps ?: if (allowLocalWindowFps) frameStats.fps else null
                 val effectiveOnePctLow = extStats?.onePercentLowFps
-                val effectiveJank = extStats?.jankPercent ?: frameStats.jankPercent
-                val effectiveLatency = extStats?.avgFrameTimeMs ?: frameStats.avgFrameTimeMs
+                val effectiveJank = extStats?.jankPercent ?: if (allowLocalWindowFps) frameStats.jankPercent else null
+                val effectiveLatency = extStats?.avgFrameTimeMs ?: if (allowLocalWindowFps) frameStats.avgFrameTimeMs else null
                 val effectiveSource = when {
-                    extStats != null -> "Shizuku gfxinfo ($activeGamePkg)"
-                    frameStats.fps != null -> "Active Window FrameMetrics"
+                    extStats != null -> "${extStats.source} ($activeGamePkg)"
+                    allowLocalWindowFps && frameStats.fps != null -> "APP (Ariel)"
                     else -> "N/A"
                 }
 
@@ -376,9 +405,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun refreshBackgroundCandidates() {
-        val protectedSet = protectedApps.value.map { it.packageName }.toSet() +
-            gamesManager.getDynamicCriticalPackages(settings.value.selectedGamePackage)
-        _backgroundCandidates.value = gamesManager.getRecentBackgroundCandidates(protectedSet)
+        val mandatoryWhitelist = gamesManager.getDynamicCriticalPackages(settings.value.selectedGamePackage)
+        _backgroundCandidates.value = gamesManager.getRecentBackgroundCandidates(mandatoryWhitelist)
     }
 
     // --- Dedicated Real-Time FPS Session Recorder ---
@@ -419,17 +447,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val preset = PerformancePreset.fromId(settings.value.activePreset)
             val selPkg = settings.value.selectedGamePackage
             val profile = selPkg?.let { pkg -> gameProfiles.value.firstOrNull { it.packageName == pkg } }
-            val protectedSet = protectedApps.value.map { it.packageName }.toSet() +
-                gamesManager.getDynamicCriticalPackages(selPkg)
+            // Mandatory whitelist only (no user protectedApps exclusion)
+            val mandatoryWhitelist = gamesManager.getDynamicCriticalPackages(selPkg)
 
             val report = optimizationEngine.activateGamingMode(
                 preset = preset,
                 selectedGamePkg = selPkg,
                 selectedGameName = profile?.appName,
-                protectedPackages = protectedSet
+                protectedPackages = mandatoryWhitelist
             )
             _lastOptimizationReport.value = report
             _isGamingModeActive.value = true
+            startPeriodicCacheTrimLoop()
             startFpsRecording(selPkg)
             if (Settings.canDrawOverlays(getApplication())) {
                 FloatingHudService.start(getApplication())
@@ -438,11 +467,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun startPeriodicCacheTrimLoop() {
+        periodicCacheTrimJob?.cancel()
+        periodicCacheTrimJob = viewModelScope.launch {
+            while (isActive && _isGamingModeActive.value) {
+                delay(10 * 60 * 1000L) // Repeat pm trim-caches 999G every 10 minutes
+                if (!_isGamingModeActive.value) break
+                if (shizukuStatus.value.isReady) {
+                    val res = shizukuBridge.trimAppCaches()
+                    if (res.isSuccess) {
+                        val ts = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
+                        _ramCleanLog.value = "[$ts] Auto Cache Trim (10 menit): pm trim-caches 999G selesai\n" + _ramCleanLog.value.take(1500)
+                    }
+                }
+            }
+        }
+    }
+
     fun stopGamingMode() {
         viewModelScope.launch {
             val selPkg = settings.value.selectedGamePackage
+            periodicCacheTrimJob?.cancel()
+            periodicCacheTrimJob = null
             finalizeAndSaveSession()
             _isGamingModeActive.value = false
+            fpsSmoothingWindow.clear()
             FloatingHudService.stop(getApplication())
             if (shizukuStatus.value.isReady) {
                 repo.getSnapshot("dnd_state")?.let { optimizationEngine.restoreSnapshot(it) }
@@ -463,6 +512,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             showBanner("Gaming Mode berhenti, sesi tersimpan & pengaturan pulih")
         }
+    }
+
+    override fun onCleared() {
+        periodicCacheTrimJob?.cancel()
+        super.onCleared()
     }
 
     private suspend fun finalizeAndSaveSession() {
@@ -613,34 +667,39 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // --- Extreme Safe RAM Kill All & Safe Cache Trim ---
     fun runExtremeRamClean() {
         viewModelScope.launch {
-            val protectedSet = protectedApps.value.map { it.packageName }.toSet() +
-                gamesManager.getDynamicCriticalPackages(settings.value.selectedGamePackage)
+            val selPkg = settings.value.selectedGamePackage
+            val mandatoryWhitelist = gamesManager.getDynamicCriticalPackages(selPkg)
             val beforeMb = telemetry.value.ramAvailMb
             val useShizuku = shizukuStatus.value.isReady
 
             var stoppedCount = 0
-            val killOut = if (useShizuku) {
-                shizukuBridge.killAllBackground().getOrElse { it.message ?: "Gagal kill-all" }
+            val cacheOut = if (useShizuku) {
+                shizukuBridge.trimAppCaches().getOrElse { it.message ?: "Gagal trim cache" }
             } else {
-                "Shizuku belum aktif (hanya pembersihan aman standar)"
+                "Shizuku belum aktif (trim cache dilewati)"
             }
-            val candidates = gamesManager.getRecentBackgroundCandidates(protectedSet)
+            val candidates = if (useShizuku) {
+                val activeProcs = shizukuBridge.listRunningProcessPackages()
+                (activeProcs + gamesManager.getRecentBackgroundCandidates(mandatoryWhitelist)).distinct()
+                    .filter { it !in mandatoryWhitelist && it != selPkg && !gamesManager.isCriticalSystemPackage(it) }
+            } else {
+                gamesManager.getRecentBackgroundCandidates(mandatoryWhitelist)
+                    .filter { it !in mandatoryWhitelist && it != selPkg && !gamesManager.isCriticalSystemPackage(it) }
+            }
             candidates.forEach { pkg ->
-                if (pkg !in protectedSet && !gamesManager.isCriticalSystemPackage(pkg)) {
-                    if (optimizationEngine.trimSingleApp(pkg, useShizuku).isSuccess) stoppedCount++
-                }
+                if (optimizationEngine.trimSingleApp(pkg, useShizuku).isSuccess) stoppedCount++
             }
             delay(400)
             val after = telemetryMonitor.sample()
             val gained = (after.ramAvailMb - beforeMb).coerceAtLeast(0L)
             refreshBackgroundCandidates()
             val ts = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
-            _ramCleanLog.value = "[$ts] Kill All Safe selesai\n" +
-                "• Aplikasi dihentikan: $stoppedCount app\n" +
+            _ramCleanLog.value = "[$ts] Bersih RAM & Cache selesai\n" +
+                "• Aplikasi dihentikan: $stoppedCount/${candidates.size} app\n" +
                 "• RAM sebelum: ${beforeMb} MB → sesudah: ${after.ramAvailMb} MB (+${gained} MB)\n" +
-                "• Output shell: $killOut\n" +
-                "• Status: SystemUI, Launcher, Keyboard, Shizuku, Wi-Fi/Telepon, Ariel & Game Target aman."
-            showBanner("Kill All Safe selesai ($stoppedCount app • RAM +${gained} MB)")
+                "• Cache: $cacheOut\n" +
+                "• Aman: SystemUI, Launcher, Keyboard, Shizuku, Wi-Fi/Telepon, GMS, Ariel, Game & XArena."
+            showBanner("Bersih RAM & Cache selesai ($stoppedCount app • RAM +${gained} MB)")
         }
     }
 
