@@ -53,15 +53,27 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -183,6 +195,8 @@ private fun ArielGamingRoot(viewModel: MainViewModel) {
     val hasOverlayPermission by viewModel.hasOverlayPermission.collectAsStateWithLifecycle()
     val hasUsageStatsPermission by viewModel.hasUsageStatsPermission.collectAsStateWithLifecycle()
     val statusBanner by viewModel.statusBanner.collectAsStateWithLifecycle()
+    val availableUpdate by viewModel.availableUpdate.collectAsStateWithLifecycle()
+    val isCheckingUpdate by viewModel.isCheckingUpdate.collectAsStateWithLifecycle()
 
     // Option A flows
     val configTargetId by viewModel.configTargetId.collectAsStateWithLifecycle()
@@ -623,6 +637,8 @@ private fun ArielGamingRoot(viewModel: MainViewModel) {
                                         hasUsageStatsPermission = hasUsageStatsPermission,
                                         sessionCount = gamingSessions.size,
                                         snapshotCount = restoreSnapshots.size,
+                                        isCheckingUpdate = isCheckingUpdate,
+                                        onCheckUpdate = { viewModel.checkForAppUpdate(manual = true) },
                                         onOpenSubRoute = { activeSubRoute = it }
                                     )
                                 }
@@ -631,6 +647,23 @@ private fun ArielGamingRoot(viewModel: MainViewModel) {
                     }
                 }
             }
+        }
+
+        availableUpdate?.let { updateInfo ->
+            UpdateAvailableDialog(
+                info = updateInfo,
+                onDownload = {
+                    val url = updateInfo.downloadUrl
+                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    val opened = runCatching { context.startActivity(intent) }.isSuccess
+                    if (!opened) {
+                        viewModel.showBanner("Tidak dapat membuka browser untuk link update")
+                    }
+                    viewModel.dismissUpdateDialog()
+                },
+                onDismiss = { viewModel.dismissUpdateDialog() }
+            )
         }
     }
 }
@@ -882,3 +915,148 @@ private fun FloatingConsoleRail(
         }
     }
 }
+
+@Composable
+private fun UpdateAvailableDialog(
+    info: com.example.core.update.AppUpdateInfo,
+    onDownload: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        val cardShape = RoundedCornerShape(24.dp)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp)
+                .clip(cardShape)
+                .background(
+                    Brush.verticalGradient(
+                        listOf(
+                            Color(0xFF0E2945),
+                            CarbonSurface,
+                            Color(0xFF061322)
+                        )
+                    )
+                )
+                .border(
+                    1.1.dp,
+                    Brush.verticalGradient(
+                        listOf(NeonCyan.copy(alpha = 0.65f), ElectricBlue.copy(alpha = 0.22f))
+                    ),
+                    cardShape
+                )
+                .padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(RoundedCornerShape(13.dp))
+                        .background(NeonCyan.copy(alpha = 0.16f))
+                        .border(0.9.dp, NeonCyan.copy(alpha = 0.48f), RoundedCornerShape(13.dp)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.SystemUpdate,
+                        contentDescription = "Update Tersedia",
+                        tint = NeonCyan,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "Update Tersedia",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = TextPrimary
+                    )
+                    Text(
+                        text = "v${BuildConfig.VERSION_NAME} → v${info.latestVersion}",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = NeonCyan
+                    )
+                }
+            }
+
+            if (info.title.isNotBlank()) {
+                Text(
+                    text = info.title,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = TextPrimary
+                )
+            }
+
+            val notes = info.changelog.ifBlank {
+                if (info.hasDirectApk) "File APK terbaru siap diunduh dari GitHub Releases."
+                else "Rilis terbaru tersedia di halaman GitHub Releases."
+            }.take(800)
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 180.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(ObsidianBlack.copy(alpha = 0.55f))
+                    .border(0.75.dp, GlassStroke, RoundedCornerShape(14.dp))
+                    .verticalScroll(rememberScrollState())
+                    .padding(12.dp)
+            ) {
+                Text(
+                    text = notes,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onDismiss,
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("update_dialog_later_button"),
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, GlassStroke)
+                ) {
+                    Text("Nanti", color = TextSecondary)
+                }
+                Button(
+                    onClick = onDownload,
+                    modifier = Modifier
+                        .weight(1.3f)
+                        .heightIn(min = 48.dp)
+                        .testTag("update_dialog_download_button"),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = NeonCyan,
+                        contentColor = ObsidianBlack
+                    )
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Download,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = "Download",
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
+    }
+}
+

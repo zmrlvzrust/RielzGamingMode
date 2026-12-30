@@ -571,16 +571,23 @@ class FloatingHudService : Service() {
         toolRow1.addView(actionTile("Bersih RAM", COLOR_EMERALD, d) {
             scope.launch {
                 val selGamePkg = app.container.repository.settings.firstOrNull()?.selectedGamePackage
-                val mandatoryWhitelist = app.container.gamesManager.getDynamicCriticalPackages(selGamePkg)
                 val shizukuReady = app.container.shizukuBridge.status.value.isReady
+                val liveFgShizuku = if (shizukuReady) app.container.shizukuBridge.getForegroundPackage() else null
+                val liveFgStats = app.container.gamesManager.detectForegroundPackage()
+                val mandatoryWhitelist = buildSet {
+                    addAll(app.container.gamesManager.getDynamicCriticalPackages(selGamePkg))
+                    if (!selGamePkg.isNullOrBlank()) add(selGamePkg)
+                    if (!liveFgShizuku.isNullOrBlank()) add(liveFgShizuku)
+                    if (!liveFgStats.isNullOrBlank()) add(liveFgStats)
+                }
                 val cands = if (shizukuReady) {
                     app.container.shizukuBridge.trimAppCaches()
                     val activeProcs = app.container.shizukuBridge.listRunningProcessPackages()
                     (activeProcs + app.container.gamesManager.getRecentBackgroundCandidates(mandatoryWhitelist)).distinct()
-                        .filter { it !in mandatoryWhitelist && it != selGamePkg && !app.container.gamesManager.isCriticalSystemPackage(it) }
+                        .filter { it !in mandatoryWhitelist && !app.container.gamesManager.isCriticalSystemPackage(it) }
                 } else {
                     app.container.gamesManager.getRecentBackgroundCandidates(mandatoryWhitelist)
-                        .filter { it !in mandatoryWhitelist && it != selGamePkg && !app.container.gamesManager.isCriticalSystemPackage(it) }
+                        .filter { it !in mandatoryWhitelist && !app.container.gamesManager.isCriticalSystemPackage(it) }
                 }
                 if (cands.isEmpty()) {
                     toast(if (shizukuReady) "Cache dibersihkan • RAM sudah lega" else "Hubungkan Shizuku / Usage Access")
@@ -596,7 +603,7 @@ class FloatingHudService : Service() {
                     }
                     if (ok) n++
                 }
-                toast("Bersih: $n app + cache (XArena & sistem aman)")
+                toast("Bersih: $n app + cache (Game aktif & sistem aman)")
             }
         })
         val netBtn = actionTile("Cek Ping", COLOR_TEAL, d) {
@@ -838,6 +845,10 @@ class FloatingHudService : Service() {
             snap.gpuClockMhz != null -> {
                 gpuLabelView?.text = "GPU MHz"
                 metricGpuValue?.text = "${snap.gpuClockMhz}"
+            }
+            snap.gpuMemoryMb != null -> {
+                gpuLabelView?.text = "GPU MEM"
+                metricGpuValue?.text = "${snap.gpuMemoryMb}M"
             }
             else -> {
                 gpuLabelView?.text = "GPU"

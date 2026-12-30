@@ -70,6 +70,10 @@ class ArielUserService : IArielUserService.Stub {
         if (!pkgRegex.matches(packageName) || isCriticalPackage(packageName)) {
             return "REJECTED: Protected or invalid package ($packageName)"
         }
+        val fg = detectForegroundViaDumpsys()
+        if (!fg.isNullOrBlank() && fg.equals(packageName, ignoreCase = true)) {
+            return "REJECTED: Active foreground app ($packageName)"
+        }
         return exec(arrayOf("am", "force-stop", packageName))
     }
 
@@ -411,52 +415,123 @@ class ArielUserService : IArielUserService.Stub {
         }
     }
 
+    private var cachedSfLayerPkg: String? = null
+    private var cachedSfLayerName: String? = null
+
     override fun readSurfaceFlingerLatency(packageName: String): String {
         if (!pkgRegex.matches(packageName)) return "ERROR: Invalid package"
-        val listOut = exec(arrayOf("dumpsys", "SurfaceFlinger", "--list"), timeoutSec = 8, maxChars = 64_000)
+        // Fast path: reuse cached SurfaceView layer to avoid expensive 512KB --list every second
+        if (cachedSfLayerPkg == packageName && !cachedSfLayerName.isNullOrBlank()) {
+            val cachedLayer = cachedSfLayerName!!
+            val fastOut = exec(arrayOf("dumpsys", "SurfaceFlinger", "--latency", cachedLayer), timeoutSec = 4, maxChars = 32_000)
+            if (hasValidLatencyFrames(fastOut)) {
+                return "LAYER:$cachedLayer\n$fastOut"
+            }
+            cachedSfLayerName = null
+        }
+
+        val listOut = exec(arrayOf("dumpsys", "SurfaceFlinger", "--list"), timeoutSec = 10, maxChars = 512_000)
         if (listOut.isBlank() || listOut.startsWith("ERROR:")) return "ERROR: SurfaceFlinger list unavailable"
-        val matchingLayers = listOut.lineSequence()
+        val requestedRegex = Regex("^RequestedLayerState\\{(.+?)\\s+(?:parentId=|relativeParentId=|z=|layerStack=|transformHint=)")
+        val rawNames = listOut.lineSequence()
             .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .map { line ->
+                val m = requestedRegex.find(line)
+                if (m != null) {
+                    m.groupValues[1].trim()
+                } else if (line.startsWith("RequestedLayerState{") && line.endsWith("}")) {
+                    line.removePrefix("RequestedLayerState{").removeSuffix("}").trim()
+                } else {
+                    line
+                }
+            }
+            .distinct()
+            .toList()
+
+        val matchingLayers = rawNames
             .filter { it.contains(packageName, ignoreCase = true) }
             .filter {
                 !it.contains("Wallpaper", ignoreCase = true) &&
                     !it.contains("Splash Screen", ignoreCase = true) &&
                     !it.contains("SnapshotStartingWindow", ignoreCase = true)
             }
-            .toList()
         if (matchingLayers.isEmpty()) return "ERROR: No active SurfaceFlinger layer for $packageName"
-        // Prioritize SurfaceView / BLAST / game rendering layers over container wrappers
+
+        // Prioritize actual game rendering SurfaceView / BLAST layers over container wrappers
         val ranked = matchingLayers.sortedByDescending { layer ->
             var score = 0
-            if (layer.contains("SurfaceView", ignoreCase = true)) score += 10
-            if (layer.contains("BLAST", ignoreCase = true)) score += 6
+            if (layer.contains("SurfaceView", ignoreCase = true)) score += 12
+            if (layer.contains("BLAST", ignoreCase = true)) score += 8
+            if (layer.contains("GameActivity", ignoreCase = true)) score += 6
             if (layer.contains("#", ignoreCase = true)) score += 2
-            if (layer.contains("Background", ignoreCase = true)) score -= 5
+            if (layer.contains("Background", ignoreCase = true)) score -= 6
             if (layer.contains("Dim", ignoreCase = true)) score -= 8
             if (layer.contains("Bounds", ignoreCase = true)) score -= 6
+            if (layer.startsWith("Task=", ignoreCase = true)) score -= 10
+            if (layer.startsWith("ActivityRecord", ignoreCase = true)) score -= 10
             score
         }
-        // Try top candidates until one returns actual frame timestamps (> 2 lines)
-        for (layer in ranked.take(4)) {
+
+        for (layer in ranked.take(10)) {
             val out = exec(arrayOf("dumpsys", "SurfaceFlinger", "--latency", layer), timeoutSec = 6, maxChars = 32_000)
-            val lines = out.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
-            if (lines.size >= 5) {
-                val hasValidFrame = lines.drop(1).any { row ->
-                    val parts = row.split('\t')
-                    val actual = parts.getOrNull(1)?.toLongOrNull() ?: 0L
-                    actual > 0L && actual < Long.MAX_VALUE
-                }
-                if (hasValidFrame) {
-                    return "LAYER:$layer\n$out"
-                }
+            if (hasValidLatencyFrames(out)) {
+                cachedSfLayerPkg = packageName
+                cachedSfLayerName = layer
+                return "LAYER:$layer\n$out"
             }
         }
         return "ERROR: No valid frame timestamps for $packageName"
     }
 
+    private fun hasValidLatencyFrames(out: String): Boolean {
+        val lines = out.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
+        if (lines.size < 5) return false
+        return lines.drop(1).any { row ->
+            val parts = row.split('\t')
+            val actual = parts.getOrNull(1)?.toLongOrNull() ?: 0L
+            actual > 0L && actual < Long.MAX_VALUE
+        }
+    }
+
+    override fun getForegroundPackage(): String = detectForegroundViaDumpsys().orEmpty()
+
+    private fun detectForegroundViaDumpsys(): String? {
+        val winOut = exec(arrayOf("dumpsys", "window", "windows"), timeoutSec = 4, maxChars = 48_000)
+        val focusRegex = Regex("(?:mCurrentFocus|mFocusedApp)=.*\\s([a-zA-Z0-9._]+)/[a-zA-Z0-9._\$]+")
+        focusRegex.findAll(winOut).forEach { m ->
+            val pkg = m.groupValues[1]
+            if (pkgRegex.matches(pkg) && pkg != "android" && !pkg.startsWith("com.android.systemui")) {
+                return pkg
+            }
+        }
+        val actOut = exec(arrayOf("dumpsys", "activity", "activities"), timeoutSec = 4, maxChars = 48_000)
+        val resRegex = Regex("(?:topResumedActivity|mResumedActivity).*\\s([a-zA-Z0-9._]+)/[a-zA-Z0-9._\$]+")
+        return resRegex.find(actOut)?.groupValues?.getOrNull(1)?.takeIf { pkgRegex.matches(it) }
+    }
+
+    private val allowedGlobalSettings = setOf(
+        "window_animation_scale",
+        "transition_animation_scale",
+        "animator_duration_scale"
+    )
+
+    override fun getGlobalSetting(key: String): String {
+        if (key !in allowedGlobalSettings) return "ERROR: Disallowed key"
+        return exec(arrayOf("settings", "get", "global", key))
+    }
+
+    override fun putGlobalSetting(key: String, value: String): String {
+        if (key !in allowedGlobalSettings) return "ERROR: Disallowed key"
+        val clean = value.toFloatOrNull() ?: return "ERROR: Invalid scale value"
+        val clamped = clean.coerceIn(0f, 2f)
+        return exec(arrayOf("settings", "put", "global", key, clamped.toString()))
+    }
+
     private var gpuProbeDone = false
     private var cachedGpuUtilPath: String? = null
     private var cachedGpuClkPath: String? = null
+    private var gpuDumpsysSupported = true
 
     override fun readGpuProbe(): String {
         val utilPaths = if (gpuProbeDone) {
@@ -502,6 +577,20 @@ class ArielUserService : IArielUserService.Stub {
                 sb.appendLine("CLK_PATH=$path")
                 sb.appendLine("CLK=$mhz")
                 break
+            }
+        }
+        // Fallback: Android `dumpsys gpu` reports live Global GPU Memory bytes (works on Infinix Android 16)
+        if (cachedGpuUtilPath == null && cachedGpuClkPath == null && gpuDumpsysSupported) {
+            val gpuDump = exec(arrayOf("dumpsys", "gpu"), timeoutSec = 5, maxChars = 16_000)
+            val bytes = Regex("Global total:\\s*(\\d+)", RegexOption.IGNORE_CASE)
+                .find(gpuDump)
+                ?.groupValues?.getOrNull(1)
+                ?.toLongOrNull()
+            if (bytes != null && bytes > 0L) {
+                val mb = (bytes / (1024L * 1024L)).toInt()
+                if (mb > 0) sb.appendLine("MEM_MB=$mb")
+            } else {
+                gpuDumpsysSupported = false
             }
         }
         gpuProbeDone = true

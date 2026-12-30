@@ -43,9 +43,10 @@ data class TelemetrySnapshot(
     val cpuUsageSource: String = "Pending",
     val cpuCores: List<CpuCoreInfo> = emptyList(),
     val cpuTempC: Float? = null,
-    // GPU (non-root restricted unless sysfs readable)
+    // GPU (non-root restricted unless sysfs or dumpsys gpu readable)
     val gpuUsagePercent: Float? = null,
     val gpuClockMhz: Int? = null,
+    val gpuMemoryMb: Int? = null,
     val gpuTempC: Float? = null,
     // RAM
     val ramTotalMb: Long = 0L,
@@ -120,6 +121,8 @@ class HardwareTelemetryMonitor(
     private var gpuShizukuAttempted = false
     private var gpuShizukuSupported = false
     private var lastShizukuReadyForGpu = false
+    private var lastGpuProbeTimeMs: Long = 0L
+    private var cachedGpuMemMb: Int? = null
 
     suspend fun sample(
         warmThreshold: Float = 38f,
@@ -158,8 +161,8 @@ class HardwareTelemetryMonitor(
         }
         val cpuTemp = readCpuThermalTempC()
 
-        // 3. GPU telemetry: MediaTek/Mali & Adreno sysfs with one-time caching + Shizuku fallback
-        val (gpuBusy, gpuClock) = readGpuMetrics()
+        // 3. GPU telemetry: MediaTek/Mali & Adreno sysfs with one-time caching + Shizuku dumpsys gpu memory fallback
+        val (gpuBusy, gpuClock, gpuMemMb) = readGpuMetrics()
 
         // 4. Battery & Power (Voltage * Current)
         val batteryIntent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
@@ -251,6 +254,7 @@ class HardwareTelemetryMonitor(
             cpuTempC = cpuTemp,
             gpuUsagePercent = gpuBusy,
             gpuClockMhz = gpuClock,
+            gpuMemoryMb = gpuMemMb,
             gpuTempC = null,
             ramTotalMb = totalMb,
             ramUsedMb = usedMb,
@@ -363,7 +367,7 @@ class HardwareTelemetryMonitor(
         return null
     }
 
-    private suspend fun readGpuMetrics(): Pair<Float?, Int?> {
+    private suspend fun readGpuMetrics(): Triple<Float?, Int?, Int?> {
         val shizukuReady = shizukuBridge.status.value.isReady
         if (shizukuReady && !lastShizukuReadyForGpu) {
             gpuShizukuAttempted = false
@@ -402,9 +406,15 @@ class HardwareTelemetryMonitor(
         var clk = cachedGpuClkPath?.let { path ->
             tryReadFile(path)?.let { parseGpuClockMhzValue(path, it) }
         }
+        var memMb: Int? = cachedGpuMemMb
+        val nowMs = System.currentTimeMillis()
+        val shouldQueryShizuku = (busy == null || clk == null) &&
+            shizukuReady &&
+            (!gpuShizukuAttempted || (gpuShizukuSupported && nowMs - lastGpuProbeTimeMs >= 4_000L))
 
-        if ((busy == null || clk == null) && shizukuReady && (!gpuShizukuAttempted || gpuShizukuSupported)) {
+        if (shouldQueryShizuku) {
             gpuShizukuAttempted = true
+            lastGpuProbeTimeMs = nowMs
             val probe = shizukuBridge.readGpuProbe().orEmpty()
             var anyFound = false
             probe.lineSequence().forEach { line ->
@@ -421,12 +431,20 @@ class HardwareTelemetryMonitor(
                         clk = value.toIntOrNull()?.takeIf { it in 50..3500 }
                         if (clk != null) anyFound = true
                     }
+                    "MEM_MB" -> {
+                        val parsed = value.toIntOrNull()?.takeIf { it > 0 }
+                        if (parsed != null) {
+                            memMb = parsed
+                            cachedGpuMemMb = parsed
+                            anyFound = true
+                        }
+                    }
                 }
             }
             if (anyFound) gpuShizukuSupported = true
         }
 
-        return busy to clk
+        return Triple(busy, clk, memMb)
     }
 
     private fun parseGpuUtilValue(raw: String): Float? {

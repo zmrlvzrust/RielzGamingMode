@@ -314,13 +314,88 @@ class OptimizationEngine(
             }
         }
 
-        // 5. Always trim app caches on Gaming Mode start (repeats every 10 min while active)
+        // 4b. Auto-enable OEM Game Driver for target game (e.g., com.mediatek.mt6897.gamedriver)
+        if (selectedGamePkg != null && shizukuReady) {
+            val drvRes = applyGameDriverOptIn(selectedGamePkg, true)
+            items += OptimizationReportItem(
+                title = "Game Driver Opt-In",
+                detail = if (drvRes.isSuccess) {
+                    "Game target didaftarkan ke Game Driver bawaan HP (pulih otomatis saat berhenti)."
+                } else {
+                    "Dilewati: ${drvRes.exceptionOrNull()?.message ?: "tidak didukung"}"
+                },
+                succeeded = drvRes.isSuccess,
+                requiresShizuku = true
+            )
+        }
+
+        // 4c. Auto-disable Auto-Brightness, enable DND, and lower animation scales to 0.5x (auto-restore on stop)
+        if (shizukuReady) {
+            val origMode = shizukuBridge.getScreenBrightnessMode()?.trim().orEmpty()
+            if (origMode == "1") {
+                val brRes = shizukuBridge.setScreenBrightnessMode(0)
+                if (brRes.isSuccess) {
+                    repository.saveSnapshot(
+                        RestoreSnapshotEntity(
+                            key = "brightness_mode",
+                            label = "Auto-Brightness",
+                            originalValue = origMode,
+                            appliedValue = "0"
+                        )
+                    )
+                }
+                items += OptimizationReportItem(
+                    title = "Auto-Brightness OFF",
+                    detail = if (brRes.isSuccess) "Dimatikan sementara agar suhu/kecerahan stabil." else "Gagal mengubah mode kecerahan.",
+                    succeeded = brRes.isSuccess,
+                    requiresShizuku = true
+                )
+            }
+
+            val dndRes = setDnd(true)
+            items += OptimizationReportItem(
+                title = "Auto DND",
+                detail = if (dndRes.isSuccess) "Mode Jangan Ganggu aktif selama bermain (pulih otomatis)." else "Gagal aktifkan DND.",
+                succeeded = dndRes.isSuccess,
+                requiresShizuku = true
+            )
+
+            val animKeys = listOf(
+                "window_animation_scale",
+                "transition_animation_scale",
+                "animator_duration_scale"
+            )
+            var animOk = 0
+            animKeys.forEach { key ->
+                val orig = shizukuBridge.getGlobalSetting(key)?.takeIf { it != "null" && it.isNotBlank() } ?: "1.0"
+                val putRes = shizukuBridge.putGlobalSetting(key, "0.5")
+                if (putRes.isSuccess) {
+                    repository.saveSnapshot(
+                        RestoreSnapshotEntity(
+                            key = key,
+                            label = "Animasi ($key)",
+                            originalValue = orig,
+                            appliedValue = "0.5"
+                        )
+                    )
+                    animOk++
+                }
+            }
+            items += OptimizationReportItem(
+                title = "Skala Animasi 0.5x",
+                detail = "Diatur ringan ($animOk/3 skala) agar respons sistem & HUD lebih gesit (pulih otomatis).",
+                succeeded = animOk > 0,
+                requiresShizuku = true
+            )
+        }
+
+        // 5. Always trim app caches on Gaming Mode start (repeats every 10 min only when RAM >= 80%)
         if (shizukuReady) {
             val trimRes = shizukuBridge.trimAppCaches()
             items += OptimizationReportItem(
                 title = "Cache Trim Awal (999G)",
                 detail = if (trimRes.isSuccess) {
-                    "Cache latar belakang dibersihkan & akan diulang tiap 10 menit selama Gaming Mode aktif."
+                    "Cache latar belakang dibersihkan (diulang tiap 10 menit jika RAM ≥ 80%)."
                 } else {
                     "Gagal trim cache: ${trimRes.exceptionOrNull()?.message ?: "unknown"}"
                 },
@@ -336,21 +411,25 @@ class OptimizationEngine(
             )
         }
 
-        // 6. Clean ALL non-whitelisted running background apps
-        // Mandatory whitelist only: SystemUI, Launcher, Keyboard, Shizuku, Wi-Fi/Phone, GMS, Ariel, Target Game, XArena Infinix
-        val mandatoryWhitelist = gamesManager.getDynamicCriticalPackages(selectedGamePkg)
+        // 6. Clean ALL non-whitelisted running background apps (never kill active foreground app or target game!)
+        val liveFgShizuku = if (shizukuReady) shizukuBridge.getForegroundPackage() else null
+        val liveFgStats = gamesManager.detectForegroundPackage()
+        val mandatoryWhitelist = buildSet {
+            addAll(gamesManager.getDynamicCriticalPackages(selectedGamePkg))
+            if (!selectedGamePkg.isNullOrBlank()) add(selectedGamePkg)
+            if (!liveFgShizuku.isNullOrBlank()) add(liveFgShizuku)
+            if (!liveFgStats.isNullOrBlank()) add(liveFgStats)
+        }
         val runningCandidates = if (shizukuReady) {
             val fromDumpsys = shizukuBridge.listRunningProcessPackages()
             val merged = (fromDumpsys + gamesManager.getRecentBackgroundCandidates(mandatoryWhitelist)).distinct()
             merged.filter { pkg ->
                 pkg !in mandatoryWhitelist &&
-                    pkg != selectedGamePkg &&
                     !gamesManager.isCriticalSystemPackage(pkg)
             }
         } else {
             gamesManager.getRecentBackgroundCandidates(mandatoryWhitelist).filter { pkg ->
                 pkg !in mandatoryWhitelist &&
-                    pkg != selectedGamePkg &&
                     !gamesManager.isCriticalSystemPackage(pkg)
             }
         }
@@ -534,6 +613,14 @@ class OptimizationEngine(
             snapshot.key == "game_driver_optin" -> {
                 if (!shizukuReady) return Result.failure(IllegalStateException("Shizuku required to restore driver list"))
                 val res = shizukuBridge.setGameDriverOptIn(snapshot.originalValue)
+                if (res.isSuccess) repository.removeSnapshot(snapshot.key)
+                res
+            }
+            snapshot.key == "window_animation_scale" ||
+                snapshot.key == "transition_animation_scale" ||
+                snapshot.key == "animator_duration_scale" -> {
+                if (!shizukuReady) return Result.failure(IllegalStateException("Shizuku required to restore animation scale"))
+                val res = shizukuBridge.putGlobalSetting(snapshot.key, snapshot.originalValue)
                 if (res.isSuccess) repository.removeSnapshot(snapshot.key)
                 res
             }

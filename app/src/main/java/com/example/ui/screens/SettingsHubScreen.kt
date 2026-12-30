@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import android.content.Intent
+import android.provider.Settings
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -12,9 +14,11 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -30,8 +34,10 @@ import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.SportsEsports
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -53,6 +59,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import com.example.BuildConfig
 import com.example.R
 import com.example.core.shizuku.ShizukuStatus
 import com.example.ui.components.CyberCard
@@ -90,8 +97,11 @@ fun SettingsHubScreen(
     hasUsageStatsPermission: Boolean,
     sessionCount: Int,
     snapshotCount: Int,
+    isCheckingUpdate: Boolean = false,
+    onCheckUpdate: () -> Unit = {},
     onOpenSubRoute: (SubRoute) -> Unit
 ) {
+    val context = LocalContext.current
     val gridTools = listOf(
         ToolTileItem("Shizuku", Icons.Filled.Shield, if (shizukuStatus.isReady) AccentEmerald else AccentAmber, SubRoute.ShizukuManager, "settings_shizuku_row"),
         ToolTileItem("HUD Studio", Icons.Filled.Layers, AccentTeal, SubRoute.FloatingHud, "tools_floating_hud_row"),
@@ -293,10 +303,92 @@ fun SettingsHubScreen(
                                 if (hasOverlayPermission) ThermalGood else ThermalWarm
                             )
                             HairlineDivider()
-                            InfoKeyValueRow(
-                                "Usage Access",
-                                if (hasUsageStatsPermission) "Diizinkan" else "Opsional",
-                                if (hasUsageStatsPermission) ThermalGood else TextSecondary
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .clickable {
+                                        runCatching {
+                                            context.startActivity(
+                                                Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)
+                                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                            )
+                                        }
+                                    },
+                                contentAlignment = Alignment.CenterStart
+                            ) {
+                                InfoKeyValueRow(
+                                    "Usage Access (Ketuk Buka)",
+                                    if (hasUsageStatsPermission) "Diizinkan" else "Buka Izin →",
+                                    if (hasUsageStatsPermission) ThermalGood else NeonCyan
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Versi & Cek Update (GitHub Releases)
+            item {
+                val haptic = LocalHapticFeedback.current
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SectionOverline("Versi & Update")
+                    GroupedListCard {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 56.dp)
+                                .clickable(enabled = !isCheckingUpdate) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onCheckUpdate()
+                                }
+                                .padding(horizontal = 16.dp, vertical = 12.dp)
+                                .testTag("settings_check_update_row"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(RoundedCornerShape(11.dp))
+                                    .background(NeonCyan.copy(alpha = 0.14f))
+                                    .border(0.75.dp, NeonCyan.copy(alpha = 0.36f), RoundedCornerShape(11.dp)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (isCheckingUpdate) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(18.dp),
+                                        strokeWidth = 2.dp,
+                                        color = NeonCyan
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Filled.SystemUpdate,
+                                        contentDescription = "Cek Update",
+                                        tint = NeonCyan,
+                                        modifier = Modifier.size(19.dp)
+                                    )
+                                }
+                            }
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = if (isCheckingUpdate) "Memeriksa update..." else "Cek Update",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = TextPrimary
+                                )
+                                Text(
+                                    text = "Versi terpasang v${BuildConfig.VERSION_NAME} • GitHub Releases",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = TextSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.Filled.ChevronRight,
+                                contentDescription = null,
+                                tint = NeonCyan
                             )
                         }
                     }

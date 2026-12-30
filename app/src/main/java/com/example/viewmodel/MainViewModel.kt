@@ -30,6 +30,9 @@ import com.example.core.telemetry.GpuHardwareInfo
 import com.example.core.telemetry.SurfaceFlingerFpsParser
 import com.example.core.telemetry.TelemetryHistory
 import com.example.core.telemetry.TelemetrySnapshot
+import com.example.core.update.AppUpdateChecker
+import com.example.core.update.AppUpdateInfo
+import com.example.core.update.UpdateCheckResult
 import com.example.data.db.FrozenAppEntity
 import com.example.data.db.GameProfileEntity
 import com.example.data.db.GamingSessionEntity
@@ -182,6 +185,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _hasUsageStatsPermission = MutableStateFlow(gamesManager.hasUsageStatsPermission())
     val hasUsageStatsPermission: StateFlow<Boolean> = _hasUsageStatsPermission.asStateFlow()
 
+    private val _availableUpdate = MutableStateFlow<AppUpdateInfo?>(null)
+    val availableUpdate: StateFlow<AppUpdateInfo?> = _availableUpdate.asStateFlow()
+
+    private val _isCheckingUpdate = MutableStateFlow(false)
+    val isCheckingUpdate: StateFlow<Boolean> = _isCheckingUpdate.asStateFlow()
+
     // --- Option A StateFlows ---
     private val _configTargetId = MutableStateFlow(EngineConfigCatalog.targets.first().id)
     val configTargetId: StateFlow<String> = _configTargetId.asStateFlow()
@@ -269,6 +278,42 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         startTelemetryLoop()
         startShizukuAutoRecheckLoop()
+        checkForAppUpdate(manual = false)
+    }
+
+    fun checkForAppUpdate(manual: Boolean = true) {
+        if (_isCheckingUpdate.value) return
+        viewModelScope.launch {
+            _isCheckingUpdate.value = true
+            try {
+                when (val result = AppUpdateChecker.checkLatest()) {
+                    is UpdateCheckResult.UpdateAvailable -> {
+                        _availableUpdate.value = result.info
+                    }
+                    is UpdateCheckResult.UpToDate -> {
+                        if (manual) {
+                            showBanner("Sudah versi terbaru (v${result.currentVersion})")
+                        }
+                    }
+                    UpdateCheckResult.NoReleasePublished -> {
+                        if (manual) {
+                            showBanner("Belum ada rilis di GitHub Releases")
+                        }
+                    }
+                    is UpdateCheckResult.Error -> {
+                        if (manual) {
+                            showBanner("Gagal cek update: ${result.message}")
+                        }
+                    }
+                }
+            } finally {
+                _isCheckingUpdate.value = false
+            }
+        }
+    }
+
+    fun dismissUpdateDialog() {
+        _availableUpdate.value = null
     }
 
     private fun startTelemetryLoop() {
@@ -471,13 +516,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         periodicCacheTrimJob?.cancel()
         periodicCacheTrimJob = viewModelScope.launch {
             while (isActive && _isGamingModeActive.value) {
-                delay(10 * 60 * 1000L) // Repeat pm trim-caches 999G every 10 minutes
+                delay(10 * 60 * 1000L) // Repeat pm trim-caches 999G every 10 minutes ONLY when RAM >= 80%
                 if (!_isGamingModeActive.value) break
-                if (shizukuStatus.value.isReady) {
+                val ramPct = telemetry.value.ramUsagePercent
+                if (shizukuStatus.value.isReady && ramPct >= 80f) {
                     val res = shizukuBridge.trimAppCaches()
                     if (res.isSuccess) {
                         val ts = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
-                        _ramCleanLog.value = "[$ts] Auto Cache Trim (10 menit): pm trim-caches 999G selesai\n" + _ramCleanLog.value.take(1500)
+                        _ramCleanLog.value = "[$ts] Auto Cache Trim (RAM ${ramPct.toInt()}%): pm trim-caches 999G selesai\n" + _ramCleanLog.value.take(1500)
                     }
                 }
             }
@@ -498,6 +544,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 repo.getSnapshot("brightness_mode")?.let { optimizationEngine.restoreSnapshot(it) }
                 repo.getSnapshot("brightness_val")?.let { optimizationEngine.restoreSnapshot(it) }
                 repo.getSnapshot("peak_refresh_rate")?.let { optimizationEngine.restoreSnapshot(it) }
+                repo.getSnapshot("game_driver_optin")?.let { optimizationEngine.restoreSnapshot(it) }
+                repo.getSnapshot("window_animation_scale")?.let { optimizationEngine.restoreSnapshot(it) }
+                repo.getSnapshot("transition_animation_scale")?.let { optimizationEngine.restoreSnapshot(it) }
+                repo.getSnapshot("animator_duration_scale")?.let { optimizationEngine.restoreSnapshot(it) }
                 if (selPkg != null) {
                     repo.getSnapshot("game_mode:$selPkg")?.let { optimizationEngine.restoreSnapshot(it) }
                 }
@@ -668,9 +718,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun runExtremeRamClean() {
         viewModelScope.launch {
             val selPkg = settings.value.selectedGamePackage
-            val mandatoryWhitelist = gamesManager.getDynamicCriticalPackages(selPkg)
-            val beforeMb = telemetry.value.ramAvailMb
             val useShizuku = shizukuStatus.value.isReady
+            val liveFgShizuku = if (useShizuku) shizukuBridge.getForegroundPackage() else null
+            val liveFgStats = gamesManager.detectForegroundPackage()
+            val mandatoryWhitelist = buildSet {
+                addAll(gamesManager.getDynamicCriticalPackages(selPkg))
+                if (!selPkg.isNullOrBlank()) add(selPkg)
+                if (!liveFgShizuku.isNullOrBlank()) add(liveFgShizuku)
+                if (!liveFgStats.isNullOrBlank()) add(liveFgStats)
+            }
+            val beforeMb = telemetry.value.ramAvailMb
 
             var stoppedCount = 0
             val cacheOut = if (useShizuku) {
@@ -681,10 +738,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val candidates = if (useShizuku) {
                 val activeProcs = shizukuBridge.listRunningProcessPackages()
                 (activeProcs + gamesManager.getRecentBackgroundCandidates(mandatoryWhitelist)).distinct()
-                    .filter { it !in mandatoryWhitelist && it != selPkg && !gamesManager.isCriticalSystemPackage(it) }
+                    .filter { it !in mandatoryWhitelist && !gamesManager.isCriticalSystemPackage(it) }
             } else {
                 gamesManager.getRecentBackgroundCandidates(mandatoryWhitelist)
-                    .filter { it !in mandatoryWhitelist && it != selPkg && !gamesManager.isCriticalSystemPackage(it) }
+                    .filter { it !in mandatoryWhitelist && !gamesManager.isCriticalSystemPackage(it) }
             }
             candidates.forEach { pkg ->
                 if (optimizationEngine.trimSingleApp(pkg, useShizuku).isSuccess) stoppedCount++

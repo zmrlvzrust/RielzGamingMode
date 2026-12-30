@@ -192,6 +192,63 @@ fun HomeDashboardScreen(
                 )
             }
 
+            // 1b. Important Shizuku notice banner (auto-hides when connected)
+            if (!shizukuStatus.isReady) {
+                item {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp)
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(ThermalWarm.copy(alpha = 0.12f))
+                            .border(1.dp, ThermalWarm.copy(alpha = 0.45f), RoundedCornerShape(18.dp))
+                            .clickable { onOpenSubRoute(SubRoute.ShizukuManager) }
+                            .padding(horizontal = 14.dp, vertical = 12.dp)
+                            .testTag("home_shizuku_warning_banner"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(ThermalWarm.copy(alpha = 0.18f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Shield,
+                                contentDescription = "Peringatan Shizuku",
+                                tint = ThermalWarm,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Penting: Sambungkan ke Shizuku",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = ThermalWarm
+                            )
+                            Text(
+                                text = if (shizukuStatus.isRunning) {
+                                    "Shizuku berjalan — ketuk untuk memberi izin agar FPS, GPU MEM, bersih cache & 60Hz aktif."
+                                } else {
+                                    "Aktifkan & hubungkan Shizuku agar FPS game, GPU MEM, bersih cache & 60Hz bekerja penuh."
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextSecondary
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.Filled.ChevronRight,
+                            contentDescription = "Buka Shizuku",
+                            tint = ThermalWarm,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+            }
+
             // 2. Prominent Gaming Mode Toggle Card (Ref #1 switch right under hero)
             item {
                 Box(Modifier.padding(horizontal = 16.dp)) {

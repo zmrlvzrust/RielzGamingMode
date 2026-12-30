@@ -610,6 +610,15 @@ class ShizukuBridge(private val context: Context) {
         return raw.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.distinct().toList()
     }
 
+    suspend fun getForegroundPackage(): String? =
+        runService { it.foregroundPackage }?.trim()?.takeIf { it.isNotBlank() }
+
+    suspend fun getGlobalSetting(key: String): String? =
+        runService { it.getGlobalSetting(key) }?.trim()?.takeIf { !it.startsWith("ERROR") }
+
+    suspend fun putGlobalSetting(key: String, value: String): Result<String> =
+        runServiceResult { it.putGlobalSetting(key, value) }
+
     suspend fun setDndEnabled(enabled: Boolean): Result<String> =
         runServiceResult { it.setDndEnabled(enabled) }
 

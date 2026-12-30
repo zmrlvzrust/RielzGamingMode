@@ -61,4 +61,7 @@ interface IArielUserService {
     String readSurfaceFlingerLatency(String packageName) = 47;
     String readGpuProbe() = 48;
     String listRunningProcessPackages() = 49;
+    String getForegroundPackage() = 50;
+    String getGlobalSetting(String key) = 51;
+    String putGlobalSetting(String key, String value) = 52;
 }
