@@ -102,6 +102,11 @@ data class QuickShellEntry(
     val timestamp: String
 )
 
+data class PostMatchReport(
+    val session: GamingSessionEntity,
+    val previousSession: GamingSessionEntity?
+)
+
 class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val container = (application as ArielGamingApp).container
     private val repo = container.repository
@@ -160,6 +165,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var periodicCacheTrimJob: Job? = null
     private val fpsSmoothingWindow = ArrayDeque<Float>()
     private var lastFpsTargetPkg: String? = null
+
+    private val _isSuperLowRamActive = MutableStateFlow(false)
+    val isSuperLowRamActive: StateFlow<Boolean> = _isSuperLowRamActive.asStateFlow()
+
+    private val _postMatchReport = MutableStateFlow<PostMatchReport?>(null)
+    val postMatchReport: StateFlow<PostMatchReport?> = _postMatchReport.asStateFlow()
 
     private val _activeSession = MutableStateFlow<GamingSessionActive?>(null)
     val activeSession: StateFlow<GamingSessionActive?> = _activeSession.asStateFlow()
@@ -243,8 +254,73 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     @Volatile
     private var isRefreshingApps: Boolean = false
 
+    @Volatile
+    private var superLowRamCleared: Boolean = false
+
+    @Volatile
+    private var managerAppsEvicted: Boolean = false
+
+    private var autoStartedByDetector: Boolean = false
+    private var lastAutoDetectedPkg: String? = null
+    private var homeConsecutiveChecks: Int = 0
+    private val defaultHomePackage: String? by lazy {
+        runCatching {
+            val intent = android.content.Intent(android.content.Intent.ACTION_MAIN)
+                .addCategory(android.content.Intent.CATEGORY_HOME)
+            getApplication<Application>().packageManager
+                .resolveActivity(intent, 0)?.activityInfo?.packageName
+        }.getOrNull()
+    }
+
     fun setAppForeground(foreground: Boolean) {
         isAppForeground = foreground
+        if (foreground) {
+            lastAutoDetectedPkg = null
+            superLowRamCleared = false
+            if (managerAppsEvicted) {
+                managerAppsEvicted = false
+                viewModelScope.launch {
+                    if (!isRefreshingApps) {
+                        isRefreshingApps = true
+                        try {
+                            _managerApps.value = gamesManager.loadAllAppsForManager()
+                        } finally {
+                            isRefreshingApps = false
+                        }
+                    }
+                }
+            }
+        } else if (settings.value.superLowRamMode) {
+            gamesManager.clearTransientCaches()
+        }
+    }
+
+    fun setAutoDetectGameEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            repo.setAutoDetectGameEnabled(enabled)
+            showBanner(
+                if (enabled) "Auto-Detect Game aktif (profil otomatis jalan saat game dibuka)"
+                else "Auto-Detect Game nonaktif"
+            )
+        }
+    }
+
+    fun setSuperLowRamMode(enabled: Boolean) {
+        viewModelScope.launch {
+            repo.setSuperLowRamMode(enabled)
+            if (!enabled) {
+                _isSuperLowRamActive.value = false
+                superLowRamCleared = false
+            }
+            showBanner(
+                if (enabled) "Mode Super Hemat RAM aktif (aktif otomatis saat background / RAM ≥ 82%)"
+                else "Mode Super Hemat RAM nonaktif"
+            )
+        }
+    }
+
+    fun dismissPostMatchReport() {
+        _postMatchReport.value = null
     }
 
     init {
@@ -318,24 +394,87 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun startTelemetryLoop() {
         viewModelScope.launch {
+            var lastFgDetectMs = 0L
+            var cachedDetectedGamePkg: String? = null
             while (isActive) {
                 val cfg = settings.value
                 val frameStats = frameRateMonitor.stats.value
-                val needsActiveSampling = isAppForeground || _isGamingModeActive.value || _activeSession.value != null || isHudRunning.value
+                val needsActiveSampling = isAppForeground || _isGamingModeActive.value || _activeSession.value != null || isHudRunning.value || cfg.autoDetectGameEnabled
+                val shizukuReady = shizukuStatus.value.isReady
+                val selfPkg = getApplication<Application>().packageName
+                val currentRamPct = telemetry.value.ramUsagePercent
 
-                val activeGamePkg = (_activeSession.value?.packageName ?: cfg.selectedGamePackage)
-                    ?.takeIf { it != "general.session" && it != getApplication<Application>().packageName }
-                val isExternalTarget = activeGamePkg != null && (!isAppForeground || _isGamingModeActive.value)
+                // #5 Mode Super Hemat RAM: shed transient caches & throttle heavy probes when background or RAM >= 82%
+                val lowRamActive = cfg.superLowRamMode && (!isAppForeground || currentRamPct >= 82f)
+                _isSuperLowRamActive.value = lowRamActive
+                if (lowRamActive && !superLowRamCleared) {
+                    superLowRamCleared = true
+                    gamesManager.clearTransientCaches()
+                    if (_quickShellHistory.value.size > 8) {
+                        _quickShellHistory.update { it.take(8) }
+                    }
+                    if (!isAppForeground && currentRamPct >= 85f && _managerApps.value.isNotEmpty()) {
+                        _managerApps.value = emptyList()
+                        managerAppsEvicted = true
+                    }
+                } else if (!lowRamActive) {
+                    superLowRamCleared = false
+                }
+
+                // Auto-detect live foreground game every ~3s so FPS & Auto-Apply Profile work on ANY opened game!
+                val nowMs = System.currentTimeMillis()
+                val fgCheckGap = if (lowRamActive && !isHudRunning.value && !_isGamingModeActive.value) 5000L else 3000L
+                if (needsActiveSampling && (!isAppForeground || isHudRunning.value) && (nowMs - lastFgDetectMs >= fgCheckGap)) {
+                    lastFgDetectMs = nowMs
+                    val liveFg = (if (shizukuReady) shizukuBridge.getForegroundPackage() else null)
+                        ?: gamesManager.detectForegroundPackage()
+                    cachedDetectedGamePkg = liveFg?.takeIf {
+                        it != selfPkg && it != "android" && !gamesManager.isCriticalSystemPackage(it)
+                    }
+                    if (!liveFg.isNullOrBlank()) _foregroundPackage.value = liveFg
+
+                    // #1 Auto-Detect Game + Auto-Apply Profil
+                    if (cfg.autoDetectGameEnabled && !isAppForeground) {
+                        val matchedProfile = cachedDetectedGamePkg?.let { fgPkg ->
+                            gameProfiles.value.firstOrNull { it.packageName == fgPkg }
+                        }
+                        if (matchedProfile != null && !_isGamingModeActive.value && matchedProfile.packageName != lastAutoDetectedPkg) {
+                            lastAutoDetectedPkg = matchedProfile.packageName
+                            autoStartedByDetector = true
+                            homeConsecutiveChecks = 0
+                            launch { autoApplyProfileForDetectedGame(matchedProfile) }
+                        } else if (autoStartedByDetector && _isGamingModeActive.value) {
+                            val activePkg = _activeSession.value?.packageName
+                            val isBackHome = liveFg != null && (liveFg == defaultHomePackage || liveFg == selfPkg)
+                            if (liveFg != null && liveFg == activePkg) {
+                                homeConsecutiveChecks = 0
+                            } else if (isBackHome) {
+                                homeConsecutiveChecks++
+                                if (homeConsecutiveChecks >= 2) {
+                                    homeConsecutiveChecks = 0
+                                    autoStartedByDetector = false
+                                    lastAutoDetectedPkg = null
+                                    stopGamingMode()
+                                }
+                            }
+                        }
+                    }
+                }
+
+                val activeGamePkg = (cachedDetectedGamePkg ?: _activeSession.value?.packageName ?: cfg.selectedGamePackage)
+                    ?.takeIf { it != "general.session" && it != selfPkg }
+                val isExternalTarget = activeGamePkg != null && (!isAppForeground || _isGamingModeActive.value || isHudRunning.value)
 
                 if (activeGamePkg != lastFpsTargetPkg) {
                     fpsSmoothingWindow.clear()
                     lastFpsTargetPkg = activeGamePkg
                 }
 
-                // Prefer SurfaceFlinger --latency (actual present timestamps) over gfxinfo for games like WuWa
-                val extStats = if (needsActiveSampling && activeGamePkg != null && shizukuStatus.value.isReady) {
+                // Prefer SurfaceFlinger --timestats / --latency over gfxinfo for games like WuWa
+                val shouldSampleFps = (isAppForeground || _isGamingModeActive.value || _activeSession.value != null || isHudRunning.value)
+                val extStats = if (shouldSampleFps && activeGamePkg != null && shizukuReady) {
                     val sfRaw = shizukuBridge.readSurfaceFlingerLatency(activeGamePkg)
-                    SurfaceFlingerFpsParser.parse(sfRaw) ?: run {
+                    SurfaceFlingerFpsParser.parse(sfRaw, activeGamePkg) ?: run {
                         val gfxRaw = shizukuBridge.readGfxFrameStats(activeGamePkg)
                         GfxInfoFrameParser.parse(gfxRaw)
                     }
@@ -360,6 +499,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val effectiveSource = when {
                     extStats != null -> "${extStats.source} ($activeGamePkg)"
                     allowLocalWindowFps && frameStats.fps != null -> "APP (Ariel)"
+                    !shizukuReady && isHudRunning.value -> "NO_SHIZUKU"
+                    activeGamePkg == null && isHudRunning.value -> "NO_GAME"
                     else -> "N/A"
                 }
 
@@ -372,7 +513,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     onePercentLowFps = effectiveOnePctLow,
                     frameJankPercent = effectiveJank,
                     frameLatencyMs = effectiveLatency,
-                    fpsSource = effectiveSource
+                    fpsSource = effectiveSource,
+                    skipHeavyGpuProbe = lowRamActive && currentRamPct >= 82f
                 )
                 if (_frameGenReport.value == null && snap.ramTotalMb > 0) {
                     _frameGenReport.value = FrameGenCompatibilityEvaluator.evaluate(_gpuInfo.value, snap.ramTotalMb)
@@ -406,7 +548,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     val fg = gamesManager.detectForegroundPackage()
                     _foregroundPackage.value = fg
                     val active = _activeSession.value
-                    if (active != null && fg != null && fg == getApplication<Application>().packageName) {
+                    if (active != null && fg != null && fg == selfPkg) {
                         if (cfg.coolingConfig.autoCoolingEnabled &&
                             snap.batteryTempC >= cfg.coolingConfig.hotThresholdC &&
                             !coolingManager.state.value.isActive
@@ -418,11 +560,52 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
                 val interval = when {
                     !isAppForeground && !_isGamingModeActive.value && _activeSession.value == null && !isHudRunning.value -> 5000L
+                    lowRamActive && snap.ramUsagePercent >= 82f -> 2400L
                     coolingManager.state.value.isActive -> 2000L
                     else -> cfg.monitoringIntervalMs.coerceIn(500L, 4000L)
                 }
                 delay(interval)
             }
+        }
+    }
+
+    private suspend fun autoApplyProfileForDetectedGame(profile: GameProfileEntity) {
+        val preset = PerformancePreset.fromId(profile.performancePreset)
+        repo.setSelectedGame(profile.packageName)
+        repo.setActivePreset(preset.id)
+        repo.setMonitoringIntervalMs(preset.targetMonitorIntervalMs)
+        val mandatoryWhitelist = gamesManager.getDynamicCriticalPackages(profile.packageName)
+        optimizationEngine.activateGamingMode(
+            preset = preset,
+            selectedGamePkg = profile.packageName,
+            selectedGameName = profile.appName,
+            protectedPackages = mandatoryWhitelist
+        )
+        if (shizukuStatus.value.isReady) {
+            if (profile.downscaleFactor < 0.99f || profile.targetFpsCap > 0) {
+                optimizationEngine.applyPerGameIntervention(
+                    profile.packageName,
+                    preset.id,
+                    profile.downscaleFactor,
+                    profile.targetFpsCap
+                )
+            }
+            if (profile.useUpdatableGameDriver) {
+                optimizationEngine.applyGameDriverOptIn(profile.packageName, true)
+            }
+            if (profile.autoDndEnabled) {
+                optimizationEngine.setDnd(true)
+                repo.updateHudConfig(settings.value.hudConfig.copy(dndActive = true))
+            }
+            if (profile.autoLockBrightness) {
+                optimizationEngine.lockBrightness(profile.autoBrightnessValue)
+            }
+        }
+        _isGamingModeActive.value = true
+        startPeriodicCacheTrimLoop()
+        startFpsRecording(profile.packageName)
+        if (profile.hudEnabled && Settings.canDrawOverlays(getApplication())) {
+            FloatingHudService.start(getApplication())
         }
     }
 
@@ -535,12 +718,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val selPkg = settings.value.selectedGamePackage
             periodicCacheTrimJob?.cancel()
             periodicCacheTrimJob = null
+            autoStartedByDetector = false
+            homeConsecutiveChecks = 0
             finalizeAndSaveSession()
             _isGamingModeActive.value = false
             fpsSmoothingWindow.clear()
             FloatingHudService.stop(getApplication())
             if (shizukuStatus.value.isReady) {
                 repo.getSnapshot("dnd_state")?.let { optimizationEngine.restoreSnapshot(it) }
+                repo.getSnapshot("heads_up_notifications_enabled")?.let { optimizationEngine.restoreSnapshot(it) }
                 repo.getSnapshot("brightness_mode")?.let { optimizationEngine.restoreSnapshot(it) }
                 repo.getSnapshot("brightness_val")?.let { optimizationEngine.restoreSnapshot(it) }
                 repo.getSnapshot("peak_refresh_rate")?.let { optimizationEngine.restoreSnapshot(it) }
@@ -552,8 +738,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     repo.getSnapshot("game_mode:$selPkg")?.let { optimizationEngine.restoreSnapshot(it) }
                 }
             }
-            if (settings.value.hudConfig.dndActive) {
-                repo.updateHudConfig(settings.value.hudConfig.copy(dndActive = false))
+            val curHud = settings.value.hudConfig
+            if (curHud.dndActive || curHud.headsUpBlocked) {
+                repo.updateHudConfig(curHud.copy(dndActive = false, headsUpBlocked = false))
             }
             val snap = telemetry.value
             val cfg = settings.value.coolingConfig
@@ -575,6 +762,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _liveRecordingUi.value = LiveRecordingUi()
         val end = System.currentTimeMillis()
         val durationSec = ((end - active.startedAtMs) / 1000L).coerceAtLeast(1L)
+        val previousSameGame = gamingSessions.value.firstOrNull { it.packageName == active.packageName }
         val session = GamingSessionEntity(
             gameName = active.gameName,
             packageName = active.packageName,
@@ -594,12 +782,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             presetUsed = active.presetId,
             downscaleUsed = active.downscaleUsed,
             notes = when {
-                active.onePercentLowSamples.isNotEmpty() -> "Shizuku gfxinfo framestats"
+                active.onePercentLowSamples.isNotEmpty() -> "Shizuku SurfaceFlinger / framestats"
                 active.fpsSamples.isNotEmpty() -> "Active window FrameMetrics"
                 else -> "FPS N/A (sensor tidak tersedia)"
             }
         )
         repo.recordSession(session)
+        if (durationSec >= 3L) {
+            _postMatchReport.value = PostMatchReport(
+                session = session,
+                previousSession = previousSameGame
+            )
+        }
     }
 
     // --- Dex2OAT Compilation (Shizuku) ---
@@ -721,6 +915,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val useShizuku = shizukuStatus.value.isReady
             val liveFgShizuku = if (useShizuku) shizukuBridge.getForegroundPackage() else null
             val liveFgStats = gamesManager.detectForegroundPackage()
+            val fgKnown = !liveFgShizuku.isNullOrBlank() || !liveFgStats.isNullOrBlank()
             val mandatoryWhitelist = buildSet {
                 addAll(gamesManager.getDynamicCriticalPackages(selPkg))
                 if (!selPkg.isNullOrBlank()) add(selPkg)
@@ -734,6 +929,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 shizukuBridge.trimAppCaches().getOrElse { it.message ?: "Gagal trim cache" }
             } else {
                 "Shizuku belum aktif (trim cache dilewati)"
+            }
+            if (!fgKnown) {
+                val ts = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
+                _ramCleanLog.value = "[$ts] Bersih Cache saja (fail-safe aktif)\n" +
+                    "• Lewati force-stop karena aplikasi foreground tidak terbaca.\n" +
+                    "• Cache: $cacheOut\n" +
+                    "• Pastikan Shizuku / Usage Access aktif agar game yang dibuka tetap aman."
+                showBanner("Cache dibersihkan • Lewati kill app (foreground tidak terbaca)")
+                return@launch
             }
             val candidates = if (useShizuku) {
                 val activeProcs = shizukuBridge.listRunningProcessPackages()

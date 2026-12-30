@@ -70,9 +70,16 @@ class ArielUserService : IArielUserService.Stub {
         if (!pkgRegex.matches(packageName) || isCriticalPackage(packageName)) {
             return "REJECTED: Protected or invalid package ($packageName)"
         }
-        val fg = detectForegroundViaDumpsys()
-        if (!fg.isNullOrBlank() && fg.equals(packageName, ignoreCase = true)) {
+        val fgSet = detectAllForegroundViaDumpsys()
+        if (fgSet.isEmpty()) {
+            return "REJECTED: Cannot verify foreground app safely"
+        }
+        if (fgSet.any { it.equals(packageName, ignoreCase = true) }) {
             return "REJECTED: Active foreground app ($packageName)"
+        }
+        val protectedProcs = detectActiveProtectedProcessPackages()
+        if (protectedProcs.any { it.equals(packageName, ignoreCase = true) }) {
+            return "REJECTED: Active TOP/PERS/FGS process ($packageName)"
         }
         return exec(arrayOf("am", "force-stop", packageName))
     }
@@ -417,10 +424,53 @@ class ArielUserService : IArielUserService.Stub {
 
     private var cachedSfLayerPkg: String? = null
     private var cachedSfLayerName: String? = null
+    private var timestatsEnabled = false
+    private var timestatsSupported = true
+    private var lastTimestatsDumpMs = 0L
 
     override fun readSurfaceFlingerLatency(packageName: String): String {
         if (!pkgRegex.matches(packageName)) return "ERROR: Invalid package"
-        // Fast path: reuse cached SurfaceView layer to avoid expensive 512KB --list every second
+
+        // PRIMARY (Android 12-16): SurfaceFlinger --timestats gives exact per-layer averageFPS & histogram
+        if (timestatsSupported) {
+            val nowMs = System.currentTimeMillis()
+            if (!timestatsEnabled) {
+                val enOut = exec(
+                    arrayOf("dumpsys", "SurfaceFlinger", "--timestats", "-clear", "-enable"),
+                    timeoutSec = 4,
+                    maxChars = 4_000
+                )
+                val lower = enOut.lowercase(Locale.ROOT)
+                if (lower.contains("unknown") || lower.contains("invalid") || lower.contains("permission denied") || enOut.startsWith("ERROR:")) {
+                    timestatsSupported = false
+                } else {
+                    timestatsEnabled = true
+                    lastTimestatsDumpMs = nowMs
+                }
+            } else {
+                val elapsedMs = (nowMs - lastTimestatsDumpMs).coerceAtLeast(1L)
+                if (elapsedMs >= 450L) {
+                    val dumpOut = exec(
+                        arrayOf("dumpsys", "SurfaceFlinger", "--timestats", "-dump"),
+                        timeoutSec = 5,
+                        maxChars = 256_000
+                    )
+                    val lower = dumpOut.lowercase(Locale.ROOT)
+                    if (lower.contains("unknown") || lower.contains("permission denied")) {
+                        timestatsSupported = false
+                    } else if (lower.contains("disabled") || lower.contains("not enabled")) {
+                        timestatsEnabled = false
+                    } else if (dumpOut.contains("layerName", ignoreCase = true) && dumpOut.contains("totalFrames", ignoreCase = true)) {
+                        lastTimestatsDumpMs = nowMs
+                        // Clear right after reading so the next poll measures fresh live FPS!
+                        exec(arrayOf("dumpsys", "SurfaceFlinger", "--timestats", "-clear"), timeoutSec = 3, maxChars = 2_000)
+                        return "TIMESTATS:$elapsedMs\n$dumpOut"
+                    }
+                }
+            }
+        }
+
+        // FALLBACK: SurfaceFlinger --latency <layer>
         if (cachedSfLayerPkg == packageName && !cachedSfLayerName.isNullOrBlank()) {
             val cachedLayer = cachedSfLayerName!!
             val fastOut = exec(arrayOf("dumpsys", "SurfaceFlinger", "--latency", cachedLayer), timeoutSec = 4, maxChars = 32_000)
@@ -430,21 +480,39 @@ class ArielUserService : IArielUserService.Stub {
             cachedSfLayerName = null
         }
 
-        val listOut = exec(arrayOf("dumpsys", "SurfaceFlinger", "--list"), timeoutSec = 10, maxChars = 512_000)
-        if (listOut.isBlank() || listOut.startsWith("ERROR:")) return "ERROR: SurfaceFlinger list unavailable"
+        // Stream & filter on the shell side so Android 16's massive --list never gets truncated!
+        val safePkg = packageName.replace("'", "")
+        val listOut = exec(
+            arrayOf("sh", "-c", "dumpsys SurfaceFlinger --list 2>/dev/null | grep -iF '$safePkg'"),
+            timeoutSec = 8,
+            maxChars = 128_000
+        )
+        if (listOut.isBlank() || listOut.startsWith("ERROR:")) {
+            return "ERROR: No active SurfaceFlinger layer for $packageName"
+        }
         val requestedRegex = Regex("^RequestedLayerState\\{(.+?)\\s+(?:parentId=|relativeParentId=|z=|layerStack=|transformHint=)")
-        val rawNames = listOut.lineSequence()
+        val expandedLines = listOut
+            .replace("RequestedLayerState{", "\nRequestedLayerState{")
+            .lineSequence()
             .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .map { line ->
-                val m = requestedRegex.find(line)
-                if (m != null) {
-                    m.groupValues[1].trim()
-                } else if (line.startsWith("RequestedLayerState{") && line.endsWith("}")) {
-                    line.removePrefix("RequestedLayerState{").removeSuffix("}").trim()
-                } else {
-                    line
+            .filter { it.isNotEmpty() && !it.startsWith("EXIT_") && !it.startsWith("Failed to write") }
+            .toList()
+        val rawNames = expandedLines
+            .flatMap { line ->
+                val extracted = requestedRegex.find(line)?.groupValues?.getOrNull(1)?.trim()
+                    ?: if (line.startsWith("RequestedLayerState{") && line.contains("}")) {
+                        line.removePrefix("RequestedLayerState{").substringBefore("}").trim()
+                    } else {
+                        line
+                    }
+                val variants = mutableListOf(extracted)
+                if (extracted.contains('#')) {
+                    val noId = extracted.substringBeforeLast('#').trim()
+                    if (noId.isNotEmpty() && noId.contains(packageName, ignoreCase = true)) {
+                        variants += noId
+                    }
                 }
+                variants.asSequence()
             }
             .distinct()
             .toList()
@@ -461,9 +529,11 @@ class ArielUserService : IArielUserService.Stub {
         // Prioritize actual game rendering SurfaceView / BLAST layers over container wrappers
         val ranked = matchingLayers.sortedByDescending { layer ->
             var score = 0
-            if (layer.contains("SurfaceView", ignoreCase = true)) score += 12
-            if (layer.contains("BLAST", ignoreCase = true)) score += 8
-            if (layer.contains("GameActivity", ignoreCase = true)) score += 6
+            if (layer.contains("SurfaceView", ignoreCase = true)) score += 14
+            if (layer.contains("BLAST", ignoreCase = true)) score += 10
+            if (layer.contains("GameActivity", ignoreCase = true)) score += 7
+            if (layer.contains("NativeActivity", ignoreCase = true)) score += 6
+            if (layer.contains("Unreal", ignoreCase = true) || layer.contains("Unity", ignoreCase = true)) score += 5
             if (layer.contains("#", ignoreCase = true)) score += 2
             if (layer.contains("Background", ignoreCase = true)) score -= 6
             if (layer.contains("Dim", ignoreCase = true)) score -= 8
@@ -473,8 +543,8 @@ class ArielUserService : IArielUserService.Stub {
             score
         }
 
-        for (layer in ranked.take(10)) {
-            val out = exec(arrayOf("dumpsys", "SurfaceFlinger", "--latency", layer), timeoutSec = 6, maxChars = 32_000)
+        for (layer in ranked.take(20)) {
+            val out = exec(arrayOf("dumpsys", "SurfaceFlinger", "--latency", layer), timeoutSec = 4, maxChars = 32_000)
             if (hasValidLatencyFrames(out)) {
                 cachedSfLayerPkg = packageName
                 cachedSfLayerName = layer
@@ -484,36 +554,94 @@ class ArielUserService : IArielUserService.Stub {
         return "ERROR: No valid frame timestamps for $packageName"
     }
 
+    private val whitespaceRegex = Regex("\\s+")
+
     private fun hasValidLatencyFrames(out: String): Boolean {
         val lines = out.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
         if (lines.size < 5) return false
-        return lines.drop(1).any { row ->
-            val parts = row.split('\t')
+        var validActual = 0
+        var validReady = 0
+        for (row in lines.drop(1)) {
+            val parts = row.split(whitespaceRegex)
             val actual = parts.getOrNull(1)?.toLongOrNull() ?: 0L
-            actual > 0L && actual < Long.MAX_VALUE
+            if (actual > 0L && actual < Long.MAX_VALUE - 1_000L) validActual++
+            val ready = parts.getOrNull(2)?.toLongOrNull() ?: 0L
+            if (ready > 0L && ready < Long.MAX_VALUE - 1_000L) validReady++
+            if (validActual >= 5 || validReady >= 5) return true
         }
+        return false
     }
 
     override fun getForegroundPackage(): String = detectForegroundViaDumpsys().orEmpty()
 
     private fun detectForegroundViaDumpsys(): String? {
-        val winOut = exec(arrayOf("dumpsys", "window", "windows"), timeoutSec = 4, maxChars = 48_000)
-        val focusRegex = Regex("(?:mCurrentFocus|mFocusedApp)=.*\\s([a-zA-Z0-9._]+)/[a-zA-Z0-9._\$]+")
-        focusRegex.findAll(winOut).forEach { m ->
-            val pkg = m.groupValues[1]
-            if (pkgRegex.matches(pkg) && pkg != "android" && !pkg.startsWith("com.android.systemui")) {
-                return pkg
+        val all = detectAllForegroundViaDumpsys()
+        if (all.isEmpty()) return null
+        return all.firstOrNull { pkg ->
+            pkg != "com.aistudio.arielgaming.xkvqrm" && !isCriticalPackage(pkg)
+        } ?: all.firstOrNull { pkg -> pkg != "com.aistudio.arielgaming.xkvqrm" }
+            ?: all.firstOrNull()
+    }
+
+    private fun detectAllForegroundViaDumpsys(): Set<String> {
+        val found = linkedSetOf<String>()
+        // Filter on the shell side so massive Android 16 dumpsys outputs never truncate mCurrentFocus/topResumedActivity!
+        val cmd = """
+            dumpsys activity activities 2>/dev/null | grep -iE 'topResumedActivity|mResumedActivity|ResumedActivity|mFocusedApp|mCurrentFocus'
+            dumpsys window displays 2>/dev/null | grep -iE 'mCurrentFocus|mFocusedApp'
+            dumpsys window windows 2>/dev/null | grep -iE 'mCurrentFocus|mFocusedApp'
+        """.trimIndent()
+        val out = exec(arrayOf("sh", "-c", cmd), timeoutSec = 5, maxChars = 64_000)
+        val pkgActivityRegex = Regex("([a-zA-Z0-9._]+)/[a-zA-Z0-9._\$]+")
+        for (line in out.lineSequence()) {
+            pkgActivityRegex.findAll(line).forEach { m ->
+                val pkg = m.groupValues[1]
+                if (pkgRegex.matches(pkg) && pkg != "android" && !pkg.startsWith("com.android.systemui")) {
+                    found += pkg
+                }
             }
         }
-        val actOut = exec(arrayOf("dumpsys", "activity", "activities"), timeoutSec = 4, maxChars = 48_000)
-        val resRegex = Regex("(?:topResumedActivity|mResumedActivity).*\\s([a-zA-Z0-9._]+)/[a-zA-Z0-9._\$]+")
-        return resRegex.find(actOut)?.groupValues?.getOrNull(1)?.takeIf { pkgRegex.matches(it) }
+        // Extra safety: also detect any process marked TOP / top-activity in ActivityManager
+        val topOut = exec(
+            arrayOf("sh", "-c", "dumpsys activity processes 2>/dev/null | grep -E 'Proc #.*(TOP|top-activity)'"),
+            timeoutSec = 5,
+            maxChars = 32_000
+        )
+        val procEntryRegex = Regex("\\d+:([a-zA-Z0-9._]+)(?::[a-zA-Z0-9._-]+)?/u\\d+")
+        for (line in topOut.lineSequence()) {
+            procEntryRegex.find(line)?.groupValues?.getOrNull(1)?.let { pkg ->
+                if (pkgRegex.matches(pkg) && pkg != "android" && !pkg.startsWith("com.android.systemui")) {
+                    found += pkg
+                }
+            }
+        }
+        return found
+    }
+
+    private fun detectActiveProtectedProcessPackages(): Set<String> {
+        val found = linkedSetOf<String>()
+        val out = exec(
+            arrayOf("sh", "-c", "dumpsys activity processes 2>/dev/null | grep -E 'Proc #'"),
+            timeoutSec = 6,
+            maxChars = 64_000
+        )
+        val procEntryRegex = Regex("\\d+:([a-zA-Z0-9._]+)(?::[a-zA-Z0-9._-]+)?/u\\d+")
+        val protectedStateRegex = Regex("(?:\\bTOP\\b|\\bPER\\b|\\bPERU\\b|\\bFGS\\b|\\bBTOP\\b|\\bBFGS\\b|\\bIMPF\\b|\\(top-activity\\)|\\(pers|\\(fg-service|\\(bound-top|\\(bound-fg)")
+        for (line in out.lineSequence()) {
+            if (protectedStateRegex.containsMatchIn(line)) {
+                procEntryRegex.find(line)?.groupValues?.getOrNull(1)?.let { pkg ->
+                    if (pkgRegex.matches(pkg)) found += pkg
+                }
+            }
+        }
+        return found
     }
 
     private val allowedGlobalSettings = setOf(
         "window_animation_scale",
         "transition_animation_scale",
-        "animator_duration_scale"
+        "animator_duration_scale",
+        "heads_up_notifications_enabled"
     )
 
     override fun getGlobalSetting(key: String): String {
@@ -523,9 +651,18 @@ class ArielUserService : IArielUserService.Stub {
 
     override fun putGlobalSetting(key: String, value: String): String {
         if (key !in allowedGlobalSettings) return "ERROR: Disallowed key"
-        val clean = value.toFloatOrNull() ?: return "ERROR: Invalid scale value"
-        val clamped = clean.coerceIn(0f, 2f)
-        return exec(arrayOf("settings", "put", "global", key, clamped.toString()))
+        return if (key == "heads_up_notifications_enabled") {
+            val intVal = when (value.trim()) {
+                "0", "0.0", "false" -> "0"
+                "1", "1.0", "true" -> "1"
+                else -> return "ERROR: Invalid toggle value"
+            }
+            exec(arrayOf("settings", "put", "global", key, intVal))
+        } else {
+            val clean = value.toFloatOrNull() ?: return "ERROR: Invalid scale value"
+            val clamped = clean.coerceIn(0f, 2f)
+            exec(arrayOf("settings", "put", "global", key, clamped.toString()))
+        }
     }
 
     private var gpuProbeDone = false
@@ -598,20 +735,27 @@ class ArielUserService : IArielUserService.Stub {
     }
 
     override fun listRunningProcessPackages(): String {
-        val out = exec(arrayOf("dumpsys", "activity", "processes"), timeoutSec = 10, maxChars = 128_000)
-        if (out.isBlank()) return ""
+        val fgSet = detectAllForegroundViaDumpsys()
+        val protectedProcs = detectActiveProtectedProcessPackages()
+        val excluded = fgSet + protectedProcs
+
+        // Prefer concise `Proc #` summary lines so we only pick safe background/cached apps
+        val procOut = exec(
+            arrayOf("sh", "-c", "dumpsys activity processes 2>/dev/null | grep -E 'Proc #'"),
+            timeoutSec = 8,
+            maxChars = 64_000
+        )
         val found = linkedSetOf<String>()
-        val pkgListRegex = Regex("pkgList=\\{([^}]+)\\}")
-        val procRecRegex = Regex("ProcessRecord\\{[^\\s]+\\s+\\d+:([a-zA-Z0-9._]+)(?::[a-zA-Z0-9._-]+)?/u\\d+a\\d+")
-        for (line in out.lineSequence()) {
-            pkgListRegex.findAll(line).forEach { m ->
-                m.groupValues[1].split(',', ' ').forEach { tok ->
-                    val cleaned = tok.trim()
-                    if (pkgRegex.matches(cleaned)) found += cleaned
+        val procEntryRegex = Regex("\\d+:([a-zA-Z0-9._]+)(?::[a-zA-Z0-9._-]+)?/u\\d+")
+        val protectedStateRegex = Regex("(?:\\bTOP\\b|\\bPER\\b|\\bPERU\\b|\\bFGS\\b|\\bBTOP\\b|\\bBFGS\\b|\\bIMPF\\b|\\(top-activity\\)|\\(pers|\\(fg-service|\\(bound-top|\\(bound-fg)")
+
+        if (procOut.isNotBlank() && !procOut.startsWith("ERROR:")) {
+            for (line in procOut.lineSequence()) {
+                if (protectedStateRegex.containsMatchIn(line)) continue
+                val pkg = procEntryRegex.find(line)?.groupValues?.getOrNull(1) ?: continue
+                if (pkgRegex.matches(pkg) && pkg !in excluded && !isCriticalPackage(pkg)) {
+                    found += pkg
                 }
-            }
-            procRecRegex.find(line)?.groupValues?.getOrNull(1)?.let { pkg ->
-                if (pkgRegex.matches(pkg)) found += pkg
             }
         }
         return found.joinToString("\n")
@@ -691,6 +835,8 @@ class ArielUserService : IArielUserService.Stub {
             lower.startsWith("com.transsion.gaming") ||
             lower == "com.google.android.gms" ||
             lower == "com.google.android.gsf" ||
+            lower == "com.google.android.webview" ||
+            lower.startsWith("com.google.android.trichromelibrary") ||
             lower.contains("inputmethod") ||
             lower.contains("keyboard") ||
             lower.contains("gboard") ||

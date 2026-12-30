@@ -414,13 +414,16 @@ class OptimizationEngine(
         // 6. Clean ALL non-whitelisted running background apps (never kill active foreground app or target game!)
         val liveFgShizuku = if (shizukuReady) shizukuBridge.getForegroundPackage() else null
         val liveFgStats = gamesManager.detectForegroundPackage()
+        val fgVerified = !liveFgShizuku.isNullOrBlank() || !liveFgStats.isNullOrBlank()
         val mandatoryWhitelist = buildSet {
             addAll(gamesManager.getDynamicCriticalPackages(selectedGamePkg))
             if (!selectedGamePkg.isNullOrBlank()) add(selectedGamePkg)
             if (!liveFgShizuku.isNullOrBlank()) add(liveFgShizuku)
             if (!liveFgStats.isNullOrBlank()) add(liveFgStats)
         }
-        val runningCandidates = if (shizukuReady) {
+        val runningCandidates = if (!fgVerified) {
+            emptyList()
+        } else if (shizukuReady) {
             val fromDumpsys = shizukuBridge.listRunningProcessPackages()
             val merged = (fromDumpsys + gamesManager.getRecentBackgroundCandidates(mandatoryWhitelist)).distinct()
             merged.filter { pkg ->
@@ -437,10 +440,10 @@ class OptimizationEngine(
         if (runningCandidates.isEmpty()) {
             items += OptimizationReportItem(
                 title = "Background RAM Clean",
-                detail = if (!shizukuReady && !gamesManager.hasUsageStatsPermission()) {
-                    "Hubungkan Shizuku (atau izinkan Usage Access) untuk memindai semua app di RAM."
-                } else {
-                    "Tidak ada aplikasi latar belakang di luar whitelist wajib."
+                detail = when {
+                    !fgVerified -> "Dilewati demi keamanan: aplikasi aktif tidak terbaca. Aktifkan Usage Access / Shizuku."
+                    !shizukuReady && !gamesManager.hasUsageStatsPermission() -> "Hubungkan Shizuku (atau izinkan Usage Access) untuk memindai semua app di RAM."
+                    else -> "Tidak ada aplikasi latar belakang di luar whitelist wajib."
                 },
                 succeeded = false
             )
@@ -618,8 +621,9 @@ class OptimizationEngine(
             }
             snapshot.key == "window_animation_scale" ||
                 snapshot.key == "transition_animation_scale" ||
-                snapshot.key == "animator_duration_scale" -> {
-                if (!shizukuReady) return Result.failure(IllegalStateException("Shizuku required to restore animation scale"))
+                snapshot.key == "animator_duration_scale" ||
+                snapshot.key == "heads_up_notifications_enabled" -> {
+                if (!shizukuReady) return Result.failure(IllegalStateException("Shizuku required to restore global setting"))
                 val res = shizukuBridge.putGlobalSetting(snapshot.key, snapshot.originalValue)
                 if (res.isSuccess) repository.removeSnapshot(snapshot.key)
                 res
@@ -701,6 +705,37 @@ class OptimizationEngine(
             }
         }
         return res
+    }
+
+    suspend fun setHeadsUpBlocked(blocked: Boolean): Result<String> {
+        if (!shizukuBridge.status.value.isReady) {
+            return Result.failure(IllegalStateException("Hubungkan Shizuku untuk blokir popup notifikasi"))
+        }
+        val key = "heads_up_notifications_enabled"
+        if (blocked) {
+            val orig = shizukuBridge.getGlobalSetting(key)?.trim().orEmpty()
+                .let { if (it == "0" || it == "1") it else "1" }
+            val res = shizukuBridge.putGlobalSetting(key, "0")
+            if (res.isSuccess) {
+                repository.saveSnapshot(
+                    RestoreSnapshotEntity(
+                        key = key,
+                        label = "Popup Notifikasi (Heads-Up)",
+                        originalValue = orig,
+                        appliedValue = "0"
+                    )
+                )
+            }
+            return res
+        } else {
+            val snap = repository.getSnapshot(key)
+            val restoreVal = snap?.originalValue?.takeIf { it == "0" || it == "1" } ?: "1"
+            val res = shizukuBridge.putGlobalSetting(key, restoreVal)
+            if (res.isSuccess) {
+                repository.removeSnapshot(key)
+            }
+            return res
+        }
     }
 
     suspend fun lockBrightness(level: Int): Result<String> {

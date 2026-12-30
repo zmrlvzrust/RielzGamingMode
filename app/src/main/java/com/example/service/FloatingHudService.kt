@@ -6,6 +6,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.res.ColorStateList
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
@@ -16,7 +17,7 @@ import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
-import android.content.res.ColorStateList
+import android.media.AudioManager
 import android.os.Build
 import android.os.IBinder
 import android.provider.Settings
@@ -27,6 +28,7 @@ import android.view.View
 import android.view.WindowManager
 import android.widget.LinearLayout
 import android.widget.ProgressBar
+import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
@@ -34,6 +36,8 @@ import com.example.ArielGamingApp
 import com.example.MainActivity
 import com.example.R
 import com.example.core.optimization.PerformancePreset
+import com.example.core.telemetry.GfxInfoFrameParser
+import com.example.core.telemetry.SurfaceFlingerFpsParser
 import com.example.core.telemetry.TelemetryHistory
 import com.example.core.telemetry.TelemetrySnapshot
 import com.example.data.prefs.HudConfig
@@ -42,39 +46,53 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlin.math.abs
 
 /**
- * Flagship Esports Floating Performance HUD & Side-Panel Cockpit Overlay.
- * Lightweight native Android Views with dynamic thermal accents, smooth gradient sparkline,
- * live RAM/Temp progress bars, and luxury obsidian-glass quick controls.
+ * Flagship Esports Edge Sidebar Cockpit Overlay (ROG / Game Turbo inspired).
+ * Features a sleek swipe-out glowing edge tab, full live telemetry grid, thermal guard alerts,
+ * live Brightness (Shizuku) & Media Volume sliders, AFK Black Screen touch lock,
+ * Popup (Heads-Up) blocker, DND, 60Hz lock, triple-protected RAM cleaner, and TCP ping test.
  */
 class FloatingHudService : Service() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var windowManager: WindowManager? = null
+    private var afkController: AfkDimOverlayController? = null
+    private var audioManager: AudioManager? = null
 
     private var rootView: LinearLayout? = null
     private var params: WindowManager.LayoutParams? = null
 
-    // Collapsed Floating Capsule
+    // Collapsed Sleek Edge Tab
     private var handleContainer: LinearLayout? = null
     private var handleAccentBar: View? = null
     private var handleFpsText: TextView? = null
     private var handleTempText: TextView? = null
+    private var handleChevronText: TextView? = null
 
-    // Expanded Glass Side-Panel Card
+    // Expanded Glass Gaming Cockpit Sidebar
     private var bodyCard: LinearLayout? = null
     private var panelModePill: TextView? = null
     private var panelBridgeDot: View? = null
+    private var panelClockBattText: TextView? = null
+    private var thermalBanner: TextView? = null
+    private var metricFpsLabel: TextView? = null
     private var metricFpsValue: TextView? = null
     private var metricCpuValue: TextView? = null
+    private var metricGpuLabel: TextView? = null
     private var metricGpuValue: TextView? = null
     private var metricRamValue: TextView? = null
     private var metricTempValue: TextView? = null
@@ -93,12 +111,20 @@ class FloatingHudService : Service() {
     private var sparklineView: HudSparklineView? = null
     private var panelActionsContainer: LinearLayout? = null
 
-    // Mode & toggle action tiles for live active highlighting
+    // Live sliders inside cockpit
+    private var brightnessSlider: SeekBar? = null
+    private var brightnessValueText: TextView? = null
+    private var volumeSlider: SeekBar? = null
+    private var volumeValueText: TextView? = null
+    private var isUserDraggingBrightness = false
+    private var isUserDraggingVolume = false
+
+    // Mode & toggle action tiles
     private var btnModeSaver: TextView? = null
     private var btnModeBalanced: TextView? = null
     private var btnModePerf: TextView? = null
     private var btnModeExtreme: TextView? = null
-    private var btnNetBoost: TextView? = null
+    private var btnHeadsUp: TextView? = null
     private var btnStab: TextView? = null
     private var btnDnd: TextView? = null
 
@@ -106,6 +132,17 @@ class FloatingHudService : Service() {
     private var currentConfig: HudConfig = HudConfig()
     private var currentPreset: String = PerformancePreset.BALANCED.id
     private var currentAccentColor: Int = COLOR_CYAN
+    private val clockFmt = SimpleDateFormat("HH:mm", Locale.getDefault())
+
+    // Drawable caching to avoid GC churn during high-RAM gameplay
+    private var cachedBorderColor: Int = Int.MIN_VALUE
+    private var cachedOpacity: Float = -1f
+    private var cachedModeId: String = ""
+    private var cachedShizukuOk: Boolean? = null
+    private var cachedThermalTier: Int = -1
+    private var cachedHeadsUp: Boolean? = null
+    private var cachedStab: Boolean? = null
+    private var cachedDnd: Boolean? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -116,7 +153,10 @@ class FloatingHudService : Service() {
             return
         }
         startForeground(NOTIF_ID, buildNotification())
-        windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        windowManager = wm
+        afkController = AfkDimOverlayController(this, wm)
+        audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         _isRunning.value = true
 
         val app = application as ArielGamingApp
@@ -139,6 +179,74 @@ class FloatingHudService : Service() {
                     applyConfigToView(currentConfig)
                 }
                 updateContent(snap, hist, currentConfig, currentPreset)
+                afkController?.updateStats(snap.batteryPercent, snap.batteryTempC)
+            }
+        }
+
+        // Backup watchdog: keeps FPS/telemetry alive even if user swipes Ariel away from Recents on XOS!
+        scope.launch(Dispatchers.IO) {
+            val fpsWindow = ArrayDeque<Float>()
+            var lastPkg: String? = null
+            var lastFgMs = 0L
+            var cachedFgPkg: String? = null
+            while (isActive) {
+                val curSnap = app.container.telemetryMonitor.snapshot.value
+                val loopGap = if (curSnap.ramUsagePercent >= 82f) 2500L else 1500L
+                delay(loopGap)
+                val lastUpdate = app.container.telemetryMonitor.snapshot.value.timestampMs
+                if (System.currentTimeMillis() - lastUpdate < 3500L) continue
+
+                val settings = app.container.repository.settings.firstOrNull() ?: continue
+                val shizukuReady = app.container.shizukuBridge.status.value.isReady
+                val now = System.currentTimeMillis()
+                if (now - lastFgMs >= 3000L) {
+                    lastFgMs = now
+                    val liveFg = (if (shizukuReady) app.container.shizukuBridge.getForegroundPackage() else null)
+                        ?: app.container.gamesManager.detectForegroundPackage()
+                    cachedFgPkg = liveFg?.takeIf {
+                        it != packageName && it != "android" && !app.container.gamesManager.isCriticalSystemPackage(it)
+                    }
+                }
+                val activePkg = (cachedFgPkg ?: settings.selectedGamePackage)
+                    ?.takeIf { it != "general.session" && it != packageName }
+                if (activePkg != lastPkg) {
+                    fpsWindow.clear()
+                    lastPkg = activePkg
+                }
+                val extStats = if (shizukuReady && activePkg != null) {
+                    val sfRaw = app.container.shizukuBridge.readSurfaceFlingerLatency(activePkg)
+                    SurfaceFlingerFpsParser.parse(sfRaw, activePkg) ?: run {
+                        val gfxRaw = app.container.shizukuBridge.readGfxFrameStats(activePkg)
+                        GfxInfoFrameParser.parse(gfxRaw)
+                    }
+                } else null
+                val smoothed = if (extStats != null) {
+                    fpsWindow.addLast(extStats.fps)
+                    if (fpsWindow.size > 3) fpsWindow.removeFirst()
+                    fpsWindow.average().toFloat()
+                } else {
+                    fpsWindow.clear()
+                    null
+                }
+                val src = when {
+                    extStats != null -> "${extStats.source} ($activePkg)"
+                    !shizukuReady -> "NO_SHIZUKU"
+                    activePkg == null -> "NO_GAME"
+                    else -> "N/A"
+                }
+                val skipHeavy = settings.superLowRamMode && curSnap.ramUsagePercent >= 82f
+                app.container.telemetryMonitor.sample(
+                    warmThreshold = settings.coolingConfig.warmThresholdC,
+                    hotThreshold = settings.coolingConfig.hotThresholdC,
+                    veryHotThreshold = settings.coolingConfig.veryHotThresholdC,
+                    criticalThreshold = settings.coolingConfig.criticalThresholdC,
+                    fpsOverride = smoothed,
+                    onePercentLowFps = extStats?.onePercentLowFps,
+                    frameJankPercent = extStats?.jankPercent,
+                    frameLatencyMs = extStats?.avgFrameTimeMs,
+                    fpsSource = src,
+                    skipHeavyGpuProbe = skipHeavy
+                )
             }
         }
     }
@@ -154,6 +262,8 @@ class FloatingHudService : Service() {
     override fun onDestroy() {
         _isRunning.value = false
         scope.cancel()
+        afkController?.hide()
+        afkController = null
         try {
             rootView?.let { windowManager?.removeView(it) }
         } catch (_: Throwable) {
@@ -171,16 +281,16 @@ class FloatingHudService : Service() {
             gravity = Gravity.CENTER_VERTICAL
         }
 
-        // --- 1. Luxury Collapsed Capsule Handle ---
+        // --- 1. Sleek Glowing Edge Sidebar Tab (ROG / Game Turbo style) ---
         val handle = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding((6 * d).toInt(), (8 * d).toInt(), (10 * d).toInt(), (8 * d).toInt())
-            background = createGlassBackground(0.94f, 16f, currentAccentColor)
+            setPadding((4 * d).toInt(), (8 * d).toInt(), (6 * d).toInt(), (8 * d).toInt())
+            background = createGlassBackground(0.95f, 14f, currentAccentColor)
         }
         val accentBar = View(this).apply {
-            layoutParams = LinearLayout.LayoutParams((3 * d).toInt(), (34 * d).toInt()).apply {
-                marginEnd = (7 * d).toInt()
+            layoutParams = LinearLayout.LayoutParams((3 * d).toInt(), (42 * d).toInt()).apply {
+                marginEnd = (5 * d).toInt()
             }
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
@@ -193,56 +303,65 @@ class FloatingHudService : Service() {
             gravity = Gravity.CENTER_HORIZONTAL
         }
         val handleBrand = TextView(this).apply {
-            text = "ARIEL"
+            text = "AR"
             setTextColor(Color.parseColor("#8FA3BF"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 6.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 6.2f)
             typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
-            letterSpacing = 0.18f
+            letterSpacing = 0.14f
         }
         val handleFps = TextView(this).apply {
             text = "--"
             setTextColor(Color.parseColor("#F5F8FF"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
             typeface = Typeface.create("sans-serif", Typeface.BOLD)
             includeFontPadding = false
         }
         val handleTemp = TextView(this).apply {
-            text = "36°C"
+            text = "36°"
             setTextColor(currentAccentColor)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 7.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 7.2f)
             typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+        }
+        val handleChevron = TextView(this).apply {
+            text = "›"
+            setTextColor(Color.argb(180, 220, 236, 255))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            typeface = Typeface.create("sans-serif", Typeface.BOLD)
+            setPadding((2 * d).toInt(), 0, 0, 0)
         }
         handleTextCol.addView(handleBrand)
         handleTextCol.addView(handleFps)
         handleTextCol.addView(handleTemp)
         handle.addView(accentBar)
         handle.addView(handleTextCol)
+        handle.addView(handleChevron)
 
-        // --- 2. Expanded Esports Glass Cockpit Card ---
+        // --- 2. Expanded Luxury Gaming Cockpit Sidebar ---
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding((11 * d).toInt(), (10 * d).toInt(), (11 * d).toInt(), (10 * d).toInt())
             background = createGlassBackground(currentConfig.opacity, 18f, currentAccentColor)
             layoutParams = LinearLayout.LayoutParams(
-                (238 * d).toInt(),
+                (260 * d).toInt(),
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply {
-                leftMargin = (7 * d).toInt()
+                leftMargin = (6 * d).toInt()
+                rightMargin = (6 * d).toInt()
             }
         }
 
-        // Top Header Bar
+        // Top Header Bar (Dot + Title + Clock/Batt + Mode Pill)
         val headerRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = (7 * d).toInt() }
+            ).apply { bottomMargin = (5 * d).toInt() }
         }
         val brandDot = View(this).apply {
             layoutParams = LinearLayout.LayoutParams((7 * d).toInt(), (7 * d).toInt()).apply {
-                marginEnd = (6 * d).toInt()
+                marginEnd = (5 * d).toInt()
             }
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
@@ -250,29 +369,44 @@ class FloatingHudService : Service() {
             }
         }
         val headerTitle = TextView(this).apply {
-            text = "ARIEL COCKPIT"
+            text = "ARIEL"
             setTextColor(Color.parseColor("#F2F6FF"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f)
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             letterSpacing = 0.08f
+        }
+        val clockBatt = TextView(this).apply {
+            text = "${clockFmt.format(Date())} • --%"
+            setTextColor(Color.parseColor("#8FA9C9"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 7.6f)
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.NORMAL)
+            gravity = Gravity.CENTER
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
         val modePill = TextView(this).apply {
             text = "SEIMBANG"
             setTextColor(COLOR_CYAN)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 7f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 6.8f)
             typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
             setPadding((7 * d).toInt(), (2 * d).toInt(), (7 * d).toInt(), (2 * d).toInt())
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = 50f * d
-                setColor(Color.argb(38, 88, 180, 255))
-                setStroke(1, Color.argb(120, 88, 180, 255))
-            }
         }
         headerRow.addView(brandDot)
         headerRow.addView(headerTitle)
+        headerRow.addView(clockBatt)
         headerRow.addView(modePill)
+
+        // Progressive Thermal Warning Strip
+        val thermStrip = TextView(this).apply {
+            visibility = View.GONE
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 7.5f)
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            gravity = Gravity.CENTER
+            setPadding((8 * d).toInt(), (4 * d).toInt(), (8 * d).toInt(), (4 * d).toInt())
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = (5 * d).toInt() }
+        }
 
         // Compact single-line fallback text (shown when compactMode = true)
         val compactLine = TextView(this).apply {
@@ -288,17 +422,17 @@ class FloatingHudService : Service() {
             orientation = LinearLayout.VERTICAL
         }
         val rowA = horizontalRow()
-        val (tileFps, valFps) = createMetricChip("FPS", "--", COLOR_CYAN, d)
-        val (tileCpu, valCpu) = createMetricChip("CPU", "--", COLOR_IRIS, d)
-        val (tileGpu, valGpu) = createMetricChip("GPU", "--", COLOR_TEAL, d)
+        val (tileFps, lblFps, valFps) = createMetricChip("FPS", "--", COLOR_CYAN, d)
+        val (tileCpu, _, valCpu) = createMetricChip("CPU", "--", COLOR_IRIS, d)
+        val (tileGpu, lblGpu, valGpu) = createMetricChip("GPU", "--", COLOR_TEAL, d)
         rowA.addView(tileFps)
         rowA.addView(tileCpu)
         rowA.addView(tileGpu)
 
         val rowB = horizontalRow()
-        val (tileRam, valRam) = createMetricChip("RAM", "--", COLOR_EMERALD, d)
-        val (tileTemp, valTemp) = createMetricChip("TEMP", "--", COLOR_AMBER, d)
-        val (tilePwr, valPwr) = createMetricChip("PWR", "--", COLOR_CORAL, d)
+        val (tileRam, _, valRam) = createMetricChip("RAM", "--", COLOR_EMERALD, d)
+        val (tileTemp, _, valTemp) = createMetricChip("TEMP", "--", COLOR_AMBER, d)
+        val (tilePwr, _, valPwr) = createMetricChip("PWR", "--", COLOR_CORAL, d)
         rowB.addView(tileRam)
         rowB.addView(tileTemp)
         rowB.addView(tilePwr)
@@ -312,7 +446,7 @@ class FloatingHudService : Service() {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = (3 * d).toInt() }
+            ).apply { topMargin = (2 * d).toInt() }
         }
         val ramProgress = createSleekBar(COLOR_EMERALD, d)
         val tempProgress = createSleekBar(COLOR_AMBER, d)
@@ -323,9 +457,9 @@ class FloatingHudService : Service() {
         val sparkline = HudSparklineView(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                (34 * d).toInt()
+                (30 * d).toInt()
             ).apply {
-                topMargin = (5 * d).toInt()
+                topMargin = (4 * d).toInt()
                 bottomMargin = (2 * d).toInt()
             }
             background = GradientDrawable().apply {
@@ -336,10 +470,11 @@ class FloatingHudService : Service() {
             }
         }
 
-        // Modern Quick Controls Drawer
+        // Rich Quick Controls + Live Sliders Drawer
         val actions = buildSidePanelActions(d)
 
         card.addView(headerRow)
+        card.addView(thermStrip)
         card.addView(compactLine)
         card.addView(grid)
         card.addView(barsBox)
@@ -355,11 +490,16 @@ class FloatingHudService : Service() {
         handleAccentBar = accentBar
         handleFpsText = handleFps
         handleTempText = handleTemp
+        handleChevronText = handleChevron
         bodyCard = card
         panelModePill = modePill
         panelBridgeDot = brandDot
+        panelClockBattText = clockBatt
+        thermalBanner = thermStrip
+        metricFpsLabel = lblFps
         metricFpsValue = valFps
         metricCpuValue = valCpu
+        metricGpuLabel = lblGpu
         metricGpuValue = valGpu
         metricRamValue = valRam
         metricTempValue = valTemp
@@ -393,19 +533,21 @@ class FloatingHudService : Service() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = gravityFor(currentConfig.position)
-            x = (8 * d).toInt()
-            y = (84 * d).toInt()
+            x = (2 * d).toInt()
+            y = (110 * d).toInt()
         }
         params = lp
 
-        // Smooth drag + tap toggle on the capsule handle
+        // Swipe-out gesture (horizontal inward ≥ 22dp) OR tap to toggle cockpit; vertical drag slides edge tab
         var initialX = 0
         var initialY = 0
         var touchX = 0f
         var touchY = 0f
         var moved = false
+        val swipeThresholdPx = 22f * d
         handle.setOnTouchListener { _, event ->
             if (currentConfig.touchPassThrough) return@setOnTouchListener false
+            val isRight = (lp.gravity and Gravity.END) == Gravity.END
             when (event.action) {
                 MotionEvent.ACTION_DOWN -> {
                     initialX = lp.x
@@ -416,13 +558,32 @@ class FloatingHudService : Service() {
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    val dx = (event.rawX - touchX).toInt()
-                    val dy = (event.rawY - touchY).toInt()
-                    if (kotlin.math.abs(dx) > 6 || kotlin.math.abs(dy) > 6) moved = true
-                    val isRight = (lp.gravity and Gravity.END) == Gravity.END
+                    val dx = event.rawX - touchX
+                    val dy = event.rawY - touchY
+                    if (abs(dx) > 6f || abs(dy) > 6f) moved = true
+
+                    // Detect clean horizontal swipe inward to expand sidebar or outward to collapse
+                    val swipedInward = if (isRight) dx < -swipeThresholdPx else dx > swipeThresholdPx
+                    val swipedOutward = if (isRight) dx > swipeThresholdPx else dx < -swipeThresholdPx
+                    if (currentConfig.sidePanelMode && !isDrawerExpanded && swipedInward && abs(dx) > abs(dy) * 1.25f) {
+                        isDrawerExpanded = true
+                        syncSlidersFromSystem()
+                        applyConfigToView(currentConfig)
+                        moved = true
+                        touchX = event.rawX
+                        return@setOnTouchListener true
+                    }
+                    if (currentConfig.sidePanelMode && isDrawerExpanded && swipedOutward && abs(dx) > abs(dy) * 1.25f) {
+                        isDrawerExpanded = false
+                        applyConfigToView(currentConfig)
+                        moved = true
+                        touchX = event.rawX
+                        return@setOnTouchListener true
+                    }
+
                     val isBottom = (lp.gravity and Gravity.BOTTOM) == Gravity.BOTTOM
-                    lp.x = initialX + if (isRight) -dx else dx
-                    lp.y = initialY + if (isBottom) -dy else dy
+                    lp.x = (initialX + if (isRight) -dx.toInt() else dx.toInt()).coerceAtLeast(0)
+                    lp.y = (initialY + if (isBottom) -dy.toInt() else dy.toInt()).coerceAtLeast(0)
                     try {
                         windowManager?.updateViewLayout(root, lp)
                     } catch (_: Throwable) {
@@ -432,6 +593,7 @@ class FloatingHudService : Service() {
                 MotionEvent.ACTION_UP -> {
                     if (!moved) {
                         isDrawerExpanded = !isDrawerExpanded
+                        if (isDrawerExpanded) syncSlidersFromSystem()
                         applyConfigToView(currentConfig)
                     }
                     true
@@ -448,16 +610,21 @@ class FloatingHudService : Service() {
         }
     }
 
-    private fun createMetricChip(label: String, value: String, accent: Int, d: Float): Pair<LinearLayout, TextView> {
+    private fun createMetricChip(
+        label: String,
+        value: String,
+        accent: Int,
+        d: Float
+    ): Triple<LinearLayout, TextView, TextView> {
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            setPadding((4 * d).toInt(), (5 * d).toInt(), (4 * d).toInt(), (5 * d).toInt())
+            setPadding((3 * d).toInt(), (4 * d).toInt(), (3 * d).toInt(), (4 * d).toInt())
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = 10f * d
-                setColor(Color.argb(145, 16, 24, 38))
-                setStroke(1, Color.argb(26, 255, 255, 255))
+                setColor(Color.argb(148, 13, 24, 38))
+                setStroke(1, Color.argb(28, 255, 255, 255))
             }
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
                 marginEnd = (4 * d).toInt()
@@ -467,9 +634,9 @@ class FloatingHudService : Service() {
         val lbl = TextView(this).apply {
             text = label
             setTextColor(accent)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 6.8f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 6.5f)
             typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
-            letterSpacing = 0.08f
+            letterSpacing = 0.06f
         }
         val valView = TextView(this).apply {
             text = value
@@ -480,7 +647,7 @@ class FloatingHudService : Service() {
         }
         box.addView(lbl)
         box.addView(valView)
-        return box to valView
+        return Triple(box, lbl, valView)
     }
 
     private fun createSleekBar(color: Int, d: Float): ProgressBar =
@@ -488,7 +655,7 @@ class FloatingHudService : Service() {
             max = 100
             progress = 0
             progressTintList = ColorStateList.valueOf(color)
-            progressBackgroundTintList = ColorStateList.valueOf(Color.argb(45, 255, 255, 255))
+            progressBackgroundTintList = ColorStateList.valueOf(Color.argb(42, 255, 255, 255))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 (3 * d).toInt()
@@ -502,7 +669,7 @@ class FloatingHudService : Service() {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = (5 * d).toInt() }
+            ).apply { topMargin = (4 * d).toInt() }
         }
 
         // Hairline divider
@@ -511,10 +678,10 @@ class FloatingHudService : Service() {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 1
-            ).apply { bottomMargin = (5 * d).toInt() }
+            ).apply { bottomMargin = (4 * d).toInt() }
         })
 
-        // Performance Mode Segmented Strip (all 4 presets synced to PerformancePreset)
+        // 1. Performance Mode Strip (4 presets)
         box.addView(miniSectionTitle("MODE PERFORMA", d))
         val modeRow = horizontalRow()
         fun switchHudMode(preset: PerformancePreset, label: String) {
@@ -565,62 +732,98 @@ class FloatingHudService : Service() {
         modeRow.addView(extreme)
         box.addView(modeRow)
 
-        // Quick Actions Grid
-        box.addView(miniSectionTitle("AKSI CEPAT", d))
-        val toolRow1 = horizontalRow()
-        toolRow1.addView(actionTile("Bersih RAM", COLOR_EMERALD, d) {
-            scope.launch {
-                val selGamePkg = app.container.repository.settings.firstOrNull()?.selectedGamePackage
-                val shizukuReady = app.container.shizukuBridge.status.value.isReady
-                val liveFgShizuku = if (shizukuReady) app.container.shizukuBridge.getForegroundPackage() else null
-                val liveFgStats = app.container.gamesManager.detectForegroundPackage()
-                val mandatoryWhitelist = buildSet {
-                    addAll(app.container.gamesManager.getDynamicCriticalPackages(selGamePkg))
-                    if (!selGamePkg.isNullOrBlank()) add(selGamePkg)
-                    if (!liveFgShizuku.isNullOrBlank()) add(liveFgShizuku)
-                    if (!liveFgStats.isNullOrBlank()) add(liveFgStats)
+        // 2. Live Sliders (Brightness via Shizuku + Media Volume via AudioManager)
+        box.addView(miniSectionTitle("LAYAR & AUDIO", d))
+        val (brRow, brSeek, brVal) = createSliderRow("☀", 245, COLOR_AMBER, d)
+        brightnessSlider = brSeek
+        brightnessValueText = brVal
+        brSeek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                if (fromUser) {
+                    val lvl = (progress + 10).coerceIn(10, 255)
+                    val pct = ((lvl / 255f) * 100f).toInt()
+                    brVal.text = "$pct%"
                 }
-                val cands = if (shizukuReady) {
-                    app.container.shizukuBridge.trimAppCaches()
-                    val activeProcs = app.container.shizukuBridge.listRunningProcessPackages()
-                    (activeProcs + app.container.gamesManager.getRecentBackgroundCandidates(mandatoryWhitelist)).distinct()
-                        .filter { it !in mandatoryWhitelist && !app.container.gamesManager.isCriticalSystemPackage(it) }
-                } else {
-                    app.container.gamesManager.getRecentBackgroundCandidates(mandatoryWhitelist)
-                        .filter { it !in mandatoryWhitelist && !app.container.gamesManager.isCriticalSystemPackage(it) }
-                }
-                if (cands.isEmpty()) {
-                    toast(if (shizukuReady) "Cache dibersihkan • RAM sudah lega" else "Hubungkan Shizuku / Usage Access")
-                    return@launch
-                }
-                val am = getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
-                var n = 0
-                cands.forEach { pkg ->
-                    val ok = if (shizukuReady) {
-                        app.container.shizukuBridge.forceStopBackgroundApp(pkg).isSuccess
-                    } else {
-                        runCatching { am.killBackgroundProcesses(pkg) }.isSuccess
+            }
+            override fun onStartTrackingTouch(seekBar: SeekBar?) {
+                isUserDraggingBrightness = true
+            }
+            override fun onStopTrackingTouch(seekBar: SeekBar?) {
+                isUserDraggingBrightness = false
+                val lvl = ((seekBar?.progress ?: 120) + 10).coerceIn(10, 255)
+                scope.launch {
+                    val res = app.container.optimizationEngine.lockBrightness(lvl)
+                    if (res.isFailure) {
+                        toast("Hubungkan Shizuku untuk ubah kecerahan")
                     }
-                    if (ok) n++
                 }
-                toast("Bersih: $n app + cache (Game aktif & sistem aman)")
             }
         })
-        val netBtn = actionTile("Cek Ping", COLOR_TEAL, d) {
+        box.addView(brRow)
+
+        val maxVol = (audioManager?.getStreamMaxVolume(AudioManager.STREAM_MUSIC) ?: 15).coerceAtLeast(1)
+        val (volRow, volSeek, volVal) = createSliderRow("♪", maxVol, COLOR_CYAN, d)
+        volumeSlider = volSeek
+        volumeValueText = volVal
+        volSeek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                if (fromUser) {
+                    val maxV = (audioManager?.getStreamMaxVolume(AudioManager.STREAM_MUSIC) ?: 15).coerceAtLeast(1)
+                    runCatching {
+                        audioManager?.setStreamVolume(AudioManager.STREAM_MUSIC, progress.coerceIn(0, maxV), 0)
+                    }
+                    volVal.text = "${((progress.toFloat() / maxV) * 100f).toInt()}%"
+                }
+            }
+            override fun onStartTrackingTouch(seekBar: SeekBar?) {
+                isUserDraggingVolume = true
+            }
+            override fun onStopTrackingTouch(seekBar: SeekBar?) {
+                isUserDraggingVolume = false
+            }
+        })
+        box.addView(volRow)
+
+        // 3. Flagship Quick Tools Grid
+        box.addView(miniSectionTitle("FITUR CEPAT", d))
+        val toolRow1 = horizontalRow()
+        toolRow1.addView(actionTile("AFK Gelap", COLOR_IRIS, d) {
+            isDrawerExpanded = false
+            applyConfigToView(currentConfig)
+            val snap = app.container.telemetryMonitor.snapshot.value
+            afkController?.show(snap.batteryPercent, snap.batteryTempC)
+            toast("AFK Mode aktif • Ketuk 2× layar untuk buka")
+        })
+        val headsUpBtn = actionTile("Popup OFF", COLOR_CORAL, d) {
             scope.launch {
-                val ms = app.container.telemetryMonitor.measureNetworkLatencyMs()
-                toast(
-                    if (ms != null) "Ping TCP: ${ms} ms (8.8.8.8)"
-                    else "Cek ping gagal"
-                )
+                val next = !currentConfig.headsUpBlocked
+                val res = app.container.optimizationEngine.setHeadsUpBlocked(next)
+                if (res.isSuccess) {
+                    app.container.repository.updateHudConfig(currentConfig.copy(headsUpBlocked = next))
+                    toast(if (next) "Popup notifikasi diblokir" else "Popup notifikasi normal")
+                } else {
+                    toast("Hubungkan Shizuku untuk blokir popup")
+                }
             }
         }
-        btnNetBoost = netBtn
-        toolRow1.addView(netBtn)
+        btnHeadsUp = headsUpBtn
+        toolRow1.addView(headsUpBtn)
         box.addView(toolRow1)
 
         val toolRow2 = horizontalRow()
-        val stabBtn = actionTile("60Hz", COLOR_IRIS, d) {
+        val dndBtn = actionTile("DND", COLOR_AMBER, d) {
+            scope.launch {
+                val next = !currentConfig.dndActive
+                val res = app.container.optimizationEngine.setDnd(next)
+                if (res.isSuccess) {
+                    app.container.repository.updateHudConfig(currentConfig.copy(dndActive = next))
+                    toast(if (next) "DND Aktif" else "DND Nonaktif")
+                } else {
+                    toast("Hubungkan Shizuku untuk DND")
+                }
+            }
+        }
+        val stabBtn = actionTile("60Hz", COLOR_TEAL, d) {
             scope.launch {
                 if (!app.container.shizukuBridge.status.value.isReady) {
                     toast("Hubungkan Shizuku untuk kunci 60Hz")
@@ -647,23 +850,68 @@ class FloatingHudService : Service() {
                 }
             }
         }
-        val dndBtn = actionTile("DND", COLOR_AMBER, d) {
-            scope.launch {
-                val next = !currentConfig.dndActive
-                val res = app.container.optimizationEngine.setDnd(next)
-                if (res.isSuccess) {
-                    app.container.repository.updateHudConfig(currentConfig.copy(dndActive = next))
-                    toast(if (next) "DND Aktif" else "DND Nonaktif")
-                } else {
-                    toast("Hubungkan Shizuku untuk DND")
-                }
-            }
-        }
-        btnStab = stabBtn
         btnDnd = dndBtn
-        toolRow2.addView(stabBtn)
+        btnStab = stabBtn
         toolRow2.addView(dndBtn)
+        toolRow2.addView(stabBtn)
         box.addView(toolRow2)
+
+        val toolRow3 = horizontalRow()
+        toolRow3.addView(actionTile("Bersih RAM", COLOR_EMERALD, d) {
+            scope.launch {
+                val selGamePkg = app.container.repository.settings.firstOrNull()?.selectedGamePackage
+                val shizukuReady = app.container.shizukuBridge.status.value.isReady
+                val liveFgShizuku = if (shizukuReady) app.container.shizukuBridge.getForegroundPackage() else null
+                val liveFgStats = app.container.gamesManager.detectForegroundPackage()
+                val fgKnown = !liveFgShizuku.isNullOrBlank() || !liveFgStats.isNullOrBlank()
+                val mandatoryWhitelist = buildSet {
+                    addAll(app.container.gamesManager.getDynamicCriticalPackages(selGamePkg))
+                    if (!selGamePkg.isNullOrBlank()) add(selGamePkg)
+                    if (!liveFgShizuku.isNullOrBlank()) add(liveFgShizuku)
+                    if (!liveFgStats.isNullOrBlank()) add(liveFgStats)
+                }
+                if (shizukuReady) {
+                    app.container.shizukuBridge.trimAppCaches()
+                }
+                if (!fgKnown) {
+                    toast(
+                        if (shizukuReady) "Cache dibersihkan • Lewati kill app (game aktif tidak terbaca)"
+                        else "Izinkan Usage Access / Shizuku agar game aktif aman"
+                    )
+                    return@launch
+                }
+                val cands = if (shizukuReady) {
+                    val activeProcs = app.container.shizukuBridge.listRunningProcessPackages()
+                    (activeProcs + app.container.gamesManager.getRecentBackgroundCandidates(mandatoryWhitelist)).distinct()
+                        .filter { it !in mandatoryWhitelist && !app.container.gamesManager.isCriticalSystemPackage(it) }
+                } else {
+                    app.container.gamesManager.getRecentBackgroundCandidates(mandatoryWhitelist)
+                        .filter { it !in mandatoryWhitelist && !app.container.gamesManager.isCriticalSystemPackage(it) }
+                }
+                if (cands.isEmpty()) {
+                    toast(if (shizukuReady) "Cache dibersihkan • RAM sudah lega" else "Hubungkan Shizuku / Usage Access")
+                    return@launch
+                }
+                val am = getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+                var n = 0
+                cands.forEach { pkg ->
+                    val ok = if (shizukuReady) {
+                        app.container.shizukuBridge.forceStopBackgroundApp(pkg).isSuccess
+                    } else {
+                        runCatching { am.killBackgroundProcesses(pkg) }.isSuccess
+                    }
+                    if (ok) n++
+                }
+                toast("Bersih: $n app + cache (Game aktif & sistem aman)")
+            }
+        })
+        toolRow3.addView(actionTile("Cek Ping", COLOR_CYAN, d) {
+            scope.launch {
+                val ms = app.container.telemetryMonitor.measureNetworkLatencyMs()
+                toast(if (ms != null) "Ping TCP: ${ms} ms (8.8.8.8)" else "Cek ping gagal")
+            }
+        })
+        box.addView(toolRow3)
 
         val bottomRow = horizontalRow()
         bottomRow.addView(actionTile("Restore", COLOR_CYAN, d) {
@@ -671,8 +919,21 @@ class FloatingHudService : Service() {
                 if (app.container.shizukuBridge.status.value.isReady) {
                     app.container.optimizationEngine.restoreDisplayDefaults()
                     app.container.optimizationEngine.setDnd(false)
+                    app.container.optimizationEngine.setHeadsUpBlocked(false)
+                    app.container.repository.getSnapshot("brightness_mode")?.let {
+                        app.container.optimizationEngine.restoreSnapshot(it)
+                    }
+                    app.container.repository.getSnapshot("brightness_val")?.let {
+                        app.container.optimizationEngine.restoreSnapshot(it)
+                    }
+                    app.container.repository.getSnapshot("peak_refresh_rate")?.let {
+                        app.container.optimizationEngine.restoreSnapshot(it)
+                    }
                 }
-                toast("Restore default dipanggil")
+                app.container.repository.updateHudConfig(
+                    currentConfig.copy(dndActive = false, headsUpBlocked = false, imageStabilization = false)
+                )
+                toast("Semua tweak sidebar dipulihkan")
             }
         })
         bottomRow.addView(actionTile("Tutup ×", Color.parseColor("#9AA9C2"), d) {
@@ -681,16 +942,86 @@ class FloatingHudService : Service() {
         })
         box.addView(bottomRow)
 
+        syncSlidersFromSystem()
         return box
+    }
+
+    private fun createSliderRow(
+        symbol: String,
+        max: Int,
+        accent: Int,
+        d: Float
+    ): Triple<LinearLayout, SeekBar, TextView> {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = (3 * d).toInt() }
+            setPadding((6 * d).toInt(), (2 * d).toInt(), (6 * d).toInt(), (2 * d).toInt())
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = 9f * d
+                setColor(Color.argb(145, 13, 24, 38))
+                setStroke(1, Color.argb(28, 255, 255, 255))
+            }
+        }
+        val icon = TextView(this).apply {
+            text = symbol
+            setTextColor(accent)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams((18 * d).toInt(), LinearLayout.LayoutParams.WRAP_CONTENT)
+        }
+        val seek = SeekBar(this).apply {
+            this.max = max
+            progressTintList = ColorStateList.valueOf(accent)
+            thumbTintList = ColorStateList.valueOf(accent)
+            progressBackgroundTintList = ColorStateList.valueOf(Color.argb(50, 255, 255, 255))
+            layoutParams = LinearLayout.LayoutParams(0, (24 * d).toInt(), 1f)
+        }
+        val pct = TextView(this).apply {
+            text = "--%"
+            setTextColor(Color.parseColor("#DCE8FA"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 7.5f)
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+            gravity = Gravity.END
+            layoutParams = LinearLayout.LayoutParams((30 * d).toInt(), LinearLayout.LayoutParams.WRAP_CONTENT)
+        }
+        row.addView(icon)
+        row.addView(seek)
+        row.addView(pct)
+        return Triple(row, seek, pct)
+    }
+
+    private fun syncSlidersFromSystem() {
+        // Media volume (instant, zero permissions)
+        if (!isUserDraggingVolume) {
+            val am = audioManager
+            val maxV = (am?.getStreamMaxVolume(AudioManager.STREAM_MUSIC) ?: 15).coerceAtLeast(1)
+            val curV = am?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: 0
+            volumeSlider?.max = maxV
+            volumeSlider?.progress = curV
+            volumeValueText?.text = "${((curV.toFloat() / maxV) * 100f).toInt()}%"
+        }
+        // Brightness (read from Settings.System or Shizuku)
+        if (!isUserDraggingBrightness) {
+            val curBr = runCatching {
+                Settings.System.getInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS)
+            }.getOrDefault(128).coerceIn(10, 255)
+            brightnessSlider?.progress = (curBr - 10).coerceIn(0, 245)
+            brightnessValueText?.text = "${((curBr / 255f) * 100f).toInt()}%"
+        }
     }
 
     private fun miniSectionTitle(text: String, d: Float): TextView = TextView(this).apply {
         this.text = text
         setTextColor(Color.parseColor("#7D8FA9"))
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 7f)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 6.8f)
         typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
         letterSpacing = 0.12f
-        setPadding(0, (3 * d).toInt(), 0, (3 * d).toInt())
+        setPadding(0, (3 * d).toInt(), 0, (2 * d).toInt())
     }
 
     private fun horizontalRow(): LinearLayout = LinearLayout(this).apply {
@@ -705,13 +1036,13 @@ class FloatingHudService : Service() {
         TextView(this).apply {
             text = label
             gravity = Gravity.CENTER
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 8.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 8.2f)
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             setTextColor(Color.parseColor("#EBF3FF"))
             isClickable = true
             isFocusable = true
             background = createTileDrawable(accent, active = false, d = d)
-            layoutParams = LinearLayout.LayoutParams(0, (29 * d).toInt(), 1f).apply {
+            layoutParams = LinearLayout.LayoutParams(0, (28 * d).toInt(), 1f).apply {
                 marginEnd = (4 * d).toInt()
                 bottomMargin = (4 * d).toInt()
             }
@@ -720,12 +1051,12 @@ class FloatingHudService : Service() {
 
     private fun createTileDrawable(accent: Int, active: Boolean, d: Float): RippleDrawable {
         val fill = if (active) {
-            Color.argb(66, Color.red(accent), Color.green(accent), Color.blue(accent))
+            Color.argb(68, Color.red(accent), Color.green(accent), Color.blue(accent))
         } else {
-            Color.argb(175, 18, 26, 40)
+            Color.argb(175, 14, 24, 38)
         }
         val stroke = if (active) {
-            Color.argb(220, Color.red(accent), Color.green(accent), Color.blue(accent))
+            Color.argb(225, Color.red(accent), Color.green(accent), Color.blue(accent))
         } else {
             Color.argb(46, 255, 255, 255)
         }
@@ -736,7 +1067,7 @@ class FloatingHudService : Service() {
             setStroke(if (active) 2 else 1, stroke)
         }
         return RippleDrawable(
-            ColorStateList.valueOf(Color.argb(70, Color.red(accent), Color.green(accent), Color.blue(accent))),
+            ColorStateList.valueOf(Color.argb(72, Color.red(accent), Color.green(accent), Color.blue(accent))),
             base,
             null
         )
@@ -746,11 +1077,28 @@ class FloatingHudService : Service() {
         val root = rootView ?: return
         val lp = params ?: return
         val card = bodyCard ?: return
+        val handle = handleContainer ?: return
+
+        val isRight = cfg.position == HudPosition.TOP_RIGHT || cfg.position == HudPosition.BOTTOM_RIGHT
+        // Keep handle neatly anchored on the outer edge of the screen
+        root.removeAllViews()
+        if (isRight) {
+            root.addView(card)
+            root.addView(handle)
+            handleChevronText?.text = if (isDrawerExpanded) "›" else "‹"
+        } else {
+            root.addView(handle)
+            root.addView(card)
+            handleChevronText?.text = if (isDrawerExpanded) "‹" else "›"
+        }
+
         val showCard = if (cfg.sidePanelMode) isDrawerExpanded else true
-        handleContainer?.visibility = if (cfg.sidePanelMode) View.VISIBLE else View.GONE
+        handle.visibility = if (cfg.sidePanelMode) View.VISIBLE else View.GONE
         card.visibility = if (showCard) View.VISIBLE else View.GONE
+
+        cachedBorderColor = Int.MIN_VALUE
         card.background = createGlassBackground(cfg.opacity, 18f, currentAccentColor)
-        handleContainer?.background = createGlassBackground(0.94f, 16f, currentAccentColor)
+        handle.background = createGlassBackground(0.95f, 14f, currentAccentColor)
 
         val compact = cfg.compactMode
         metricsGridContainer?.visibility = if (compact) View.GONE else View.VISIBLE
@@ -788,70 +1136,131 @@ class FloatingHudService : Service() {
         val app = application as ArielGamingApp
         val shizukuOk = app.container.shizukuBridge.status.value.isReady
 
-        // Collapsed capsule live values + thermal rim
+        // Collapsed edge tab live values
         val fpsShort = snap.measuredAppFps?.let { "${it.toInt()}" } ?: "--"
         handleFpsText?.text = fpsShort
-        handleTempText?.text = "${"%.0f".format(snap.batteryTempC)}°C"
+        handleTempText?.text = "${"%.0f".format(snap.batteryTempC)}°"
         handleTempText?.setTextColor(tempColor)
-        handleAccentBar?.background = GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = 4f * d
-            setColor(tempColor)
-        }
-        handleContainer?.background = createGlassBackground(0.94f, 16f, tempColor)
-        bodyCard?.background = createGlassBackground(cfg.opacity, 18f, tempColor)
 
-        // Header mode & bridge dot
-        val modeLabel = when (presetId) {
-            PerformancePreset.BATTERY_SAVER.id -> "HEMAT"
-            PerformancePreset.PERFORMANCE.id -> "PERF"
-            PerformancePreset.EXTREME_PERFORMANCE.id -> "EXTREME"
-            else -> "SEIMBANG"
-        }
-        val modeColor = when (presetId) {
-            PerformancePreset.BATTERY_SAVER.id -> COLOR_EMERALD
-            PerformancePreset.PERFORMANCE.id -> COLOR_AMBER
-            PerformancePreset.EXTREME_PERFORMANCE.id -> COLOR_CORAL
-            else -> COLOR_CYAN
-        }
-        panelModePill?.text = modeLabel
-        panelModePill?.setTextColor(modeColor)
-        panelModePill?.background = GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = 50f * d
-            setColor(Color.argb(38, Color.red(modeColor), Color.green(modeColor), Color.blue(modeColor)))
-            setStroke(1, Color.argb(145, Color.red(modeColor), Color.green(modeColor), Color.blue(modeColor)))
-        }
-        panelBridgeDot?.background = GradientDrawable().apply {
-            shape = GradientDrawable.OVAL
-            setColor(if (shizukuOk) COLOR_EMERALD else COLOR_AMBER)
+        // Rebuild glass drawables ONLY when border color or opacity actually changes (saves RAM/GC!)
+        if (tempColor != cachedBorderColor || cfg.opacity != cachedOpacity) {
+            cachedBorderColor = tempColor
+            cachedOpacity = cfg.opacity
+            handleAccentBar?.background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = 4f * d
+                setColor(tempColor)
+            }
+            handleContainer?.background = createGlassBackground(0.95f, 14f, tempColor)
+            bodyCard?.background = createGlassBackground(cfg.opacity, 18f, tempColor)
         }
 
-        // Update 3x2 luxury telemetry chips
+        if (!isDrawerExpanded && cfg.sidePanelMode) return
+
+        // Header clock & battery
+        panelClockBattText?.text = "${clockFmt.format(Date())} • ${snap.batteryPercent}%"
+
+        // Mode pill (cached)
+        if (presetId != cachedModeId) {
+            cachedModeId = presetId
+            val (modeLabel, modeColor) = when (presetId) {
+                PerformancePreset.BATTERY_SAVER.id -> "HEMAT" to COLOR_EMERALD
+                PerformancePreset.PERFORMANCE.id -> "PERF" to COLOR_AMBER
+                PerformancePreset.EXTREME_PERFORMANCE.id -> "EXTREME" to COLOR_CORAL
+                else -> "SEIMBANG" to COLOR_CYAN
+            }
+            panelModePill?.text = modeLabel
+            panelModePill?.setTextColor(modeColor)
+            panelModePill?.background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = 50f * d
+                setColor(Color.argb(38, Color.red(modeColor), Color.green(modeColor), Color.blue(modeColor)))
+                setStroke(1, Color.argb(145, Color.red(modeColor), Color.green(modeColor), Color.blue(modeColor)))
+            }
+            updateTileState(btnModeSaver, presetId == PerformancePreset.BATTERY_SAVER.id, COLOR_EMERALD, d)
+            updateTileState(btnModeBalanced, presetId == PerformancePreset.BALANCED.id, COLOR_CYAN, d)
+            updateTileState(btnModePerf, presetId == PerformancePreset.PERFORMANCE.id, COLOR_AMBER, d)
+            updateTileState(btnModeExtreme, presetId == PerformancePreset.EXTREME_PERFORMANCE.id, COLOR_CORAL, d)
+        }
+
+        if (shizukuOk != cachedShizukuOk) {
+            cachedShizukuOk = shizukuOk
+            panelBridgeDot?.background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(if (shizukuOk) COLOR_EMERALD else COLOR_AMBER)
+            }
+        }
+
+        // Progressive thermal warning banner (39°C amber / 42°C red + brightness hint)
+        val thermTier = when {
+            snap.batteryTempC >= 42f -> 2
+            snap.batteryTempC >= 39f -> 1
+            else -> 0
+        }
+        if (thermTier != cachedThermalTier) {
+            cachedThermalTier = thermTier
+            val strip = thermalBanner
+            if (strip != null) {
+                when (thermTier) {
+                    2 -> {
+                        strip.visibility = View.VISIBLE
+                        strip.text = "⚠ PANAS ${"%.1f".format(snap.batteryTempC)}°C — Turunkan kecerahan layar!"
+                        strip.setTextColor(Color.parseColor("#FFE4E6"))
+                        strip.background = GradientDrawable().apply {
+                            shape = GradientDrawable.RECTANGLE
+                            cornerRadius = 9f * d
+                            setColor(Color.argb(66, 251, 113, 133))
+                            setStroke(1, Color.argb(175, 251, 113, 133))
+                        }
+                    }
+                    1 -> {
+                        strip.visibility = View.VISIBLE
+                        strip.text = "Suhu mulai hangat (${"%.1f".format(snap.batteryTempC)}°C) • Pantau throttling"
+                        strip.setTextColor(Color.parseColor("#FEF3C7"))
+                        strip.background = GradientDrawable().apply {
+                            shape = GradientDrawable.RECTANGLE
+                            cornerRadius = 9f * d
+                            setColor(Color.argb(52, 245, 196, 81))
+                            setStroke(1, Color.argb(150, 245, 196, 81))
+                        }
+                    }
+                    else -> strip.visibility = View.GONE
+                }
+            }
+        } else if (thermTier == 2) {
+            thermalBanner?.text = "⚠ PANAS ${"%.1f".format(snap.batteryTempC)}°C — Turunkan kecerahan layar!"
+        } else if (thermTier == 1) {
+            thermalBanner?.text = "Suhu mulai hangat (${"%.1f".format(snap.batteryTempC)}°C) • Pantau throttling"
+        }
+
+        // Update 3x2 telemetry chips
         val fpsTag = when {
+            snap.fpsSourceLabel.startsWith("TS") -> "FPS • TS"
+            snap.fpsSourceLabel.startsWith("SF*") -> "FPS • SF*"
             snap.fpsSourceLabel.startsWith("SF") -> "FPS • SF"
             snap.fpsSourceLabel.startsWith("GFX") -> "FPS • GFX"
+            snap.fpsSourceLabel == "NO_SHIZUKU" -> "FPS • SHZ?"
+            snap.fpsSourceLabel == "NO_GAME" -> "FPS • GAME?"
             else -> "FPS"
         }
-        (metricTileFps?.getChildAt(0) as? TextView)?.text = fpsTag
+        metricFpsLabel?.text = fpsTag
         metricFpsValue?.text = snap.measuredAppFps?.let { "${it.toInt()}" } ?: "N/A"
         metricCpuValue?.text = snap.cpuUsagePercent?.let { "${it.toInt()}%" } ?: "N/A"
-        val gpuLabelView = metricTileGpu?.getChildAt(0) as? TextView
         when {
             snap.gpuUsagePercent != null -> {
-                gpuLabelView?.text = "GPU"
+                metricGpuLabel?.text = "GPU"
                 metricGpuValue?.text = "${snap.gpuUsagePercent.toInt()}%"
             }
             snap.gpuClockMhz != null -> {
-                gpuLabelView?.text = "GPU MHz"
+                metricGpuLabel?.text = "GPU MHz"
                 metricGpuValue?.text = "${snap.gpuClockMhz}"
             }
             snap.gpuMemoryMb != null -> {
-                gpuLabelView?.text = "GPU MEM"
+                metricGpuLabel?.text = "GPU MEM"
                 metricGpuValue?.text = "${snap.gpuMemoryMb}M"
             }
             else -> {
-                gpuLabelView?.text = "GPU"
+                metricGpuLabel?.text = "GPU"
                 metricGpuValue?.text = "N/A"
             }
         }
@@ -860,7 +1269,6 @@ class FloatingHudService : Service() {
         metricTempValue?.setTextColor(tempColor)
         metricPwrValue?.text = snap.powerWatts?.let { "${"%.1f".format(it)}W" } ?: "N/A"
 
-        // Update compact line
         if (cfg.compactMode) {
             val compactParts = buildList {
                 if (cfg.showFps) add("${fpsShort}fps")
@@ -871,20 +1279,25 @@ class FloatingHudService : Service() {
             compactStatsLine?.text = compactParts.joinToString("  •  ")
         }
 
-        // Update live gradient progress bars
+        // Update progress bars
         ramBar?.progress = snap.ramUsagePercent.toInt().coerceIn(0, 100)
         val tempNorm = (((snap.batteryTempC - 26f) / 24f) * 100f).toInt().coerceIn(0, 100)
         tempBar?.progress = tempNorm
         tempBar?.progressTintList = ColorStateList.valueOf(tempColor)
 
-        // Highlight active mode & toggles
-        updateTileState(btnModeSaver, presetId == PerformancePreset.BATTERY_SAVER.id, COLOR_EMERALD, d)
-        updateTileState(btnModeBalanced, presetId == PerformancePreset.BALANCED.id, COLOR_CYAN, d)
-        updateTileState(btnModePerf, presetId == PerformancePreset.PERFORMANCE.id, COLOR_AMBER, d)
-        updateTileState(btnModeExtreme, presetId == PerformancePreset.EXTREME_PERFORMANCE.id, COLOR_CORAL, d)
-        updateTileState(btnNetBoost, false, COLOR_TEAL, d)
-        updateTileState(btnStab, cfg.imageStabilization, COLOR_IRIS, d)
-        updateTileState(btnDnd, cfg.dndActive, COLOR_AMBER, d)
+        // Cached toggle button highlights
+        if (cachedHeadsUp != cfg.headsUpBlocked) {
+            cachedHeadsUp = cfg.headsUpBlocked
+            updateTileState(btnHeadsUp, cfg.headsUpBlocked, COLOR_CORAL, d)
+        }
+        if (cachedStab != cfg.imageStabilization) {
+            cachedStab = cfg.imageStabilization
+            updateTileState(btnStab, cfg.imageStabilization, COLOR_TEAL, d)
+        }
+        if (cachedDnd != cfg.dndActive) {
+            cachedDnd = cfg.dndActive
+            updateTileState(btnDnd, cfg.dndActive, COLOR_AMBER, d)
+        }
 
         // Dynamic sparkline (FPS if available, else RAM)
         val series = if (hist.fpsSamples.size >= 2) hist.fpsSamples else hist.ramSamples
@@ -899,8 +1312,8 @@ class FloatingHudService : Service() {
     }
 
     private fun thermalAccentFor(tempC: Float): Int = when {
-        tempC >= 43f -> COLOR_CORAL
-        tempC >= 39.5f -> COLOR_AMBER
+        tempC >= 42f -> COLOR_CORAL
+        tempC >= 39f -> COLOR_AMBER
         tempC >= 34f -> COLOR_CYAN
         else -> COLOR_EMERALD
     }
@@ -926,8 +1339,8 @@ class FloatingHudService : Service() {
     }
 
     private fun createGlassBackground(opacity: Float, cornerDp: Float, accent: Int): GradientDrawable {
-        val alphaTop = (opacity.coerceIn(0.25f, 1f) * 242).toInt()
-        val alphaBot = (opacity.coerceIn(0.25f, 1f) * 248).toInt()
+        val alphaTop = (opacity.coerceIn(0.25f, 1f) * 244).toInt()
+        val alphaBot = (opacity.coerceIn(0.25f, 1f) * 250).toInt()
         return GradientDrawable(
             GradientDrawable.Orientation.TOP_BOTTOM,
             intArrayOf(
@@ -939,7 +1352,7 @@ class FloatingHudService : Service() {
             cornerRadius = cornerDp * resources.displayMetrics.density
             setStroke(
                 (1.1f * resources.displayMetrics.density).toInt().coerceAtLeast(1),
-                Color.argb(150, Color.red(accent), Color.green(accent), Color.blue(accent))
+                Color.argb(160, Color.red(accent), Color.green(accent), Color.blue(accent))
             )
         }
     }

@@ -51,7 +51,8 @@ data class HudConfig(
     val touchPassThrough: Boolean = false,
     val imageStabilization: Boolean = false,
     val networkBoostActive: Boolean = false,
-    val dndActive: Boolean = false
+    val dndActive: Boolean = false,
+    val headsUpBlocked: Boolean = false
 )
 
 data class CoolingConfig(
@@ -68,6 +69,8 @@ data class AppSettings(
     val activePreset: String = "BALANCED",
     val selectedGamePackage: String? = null,
     val autoRamMonitoring: Boolean = true,
+    val autoDetectGameEnabled: Boolean = true,
+    val superLowRamMode: Boolean = true,
     val monitoringIntervalMs: Long = 1000L,
     val frameGenMode: String = "OFF",
     val frameGenProfile: String = "BALANCED",
@@ -82,6 +85,8 @@ class UserPreferences(private val context: Context) {
         val ACTIVE_PRESET = stringPreferencesKey("active_preset")
         val SELECTED_GAME_PKG = stringPreferencesKey("selected_game_pkg")
         val AUTO_RAM_MONITOR = booleanPreferencesKey("auto_ram_monitor")
+        val AUTO_DETECT_GAME = booleanPreferencesKey("auto_detect_game")
+        val SUPER_LOW_RAM_MODE = booleanPreferencesKey("super_low_ram_mode")
         val MONITOR_INTERVAL_MS = longPreferencesKey("monitor_interval_ms")
         val FRAMEGEN_MODE = stringPreferencesKey("framegen_mode")
         val FRAMEGEN_PROFILE = stringPreferencesKey("framegen_profile")
@@ -108,6 +113,7 @@ class UserPreferences(private val context: Context) {
         val HUD_IMAGE_STAB = booleanPreferencesKey("hud_image_stab")
         val HUD_NET_BOOST = booleanPreferencesKey("hud_net_boost")
         val HUD_DND_ACTIVE = booleanPreferencesKey("hud_dnd_active")
+        val HUD_HEADS_UP_BLOCKED = booleanPreferencesKey("hud_heads_up_blocked")
 
         val COOLING_MODE = stringPreferencesKey("cooling_mode")
         val COOLING_WARM = floatPreferencesKey("cooling_warm")
@@ -128,6 +134,8 @@ class UserPreferences(private val context: Context) {
             activePreset = p[Keys.ACTIVE_PRESET] ?: "BALANCED",
             selectedGamePackage = p[Keys.SELECTED_GAME_PKG],
             autoRamMonitoring = p[Keys.AUTO_RAM_MONITOR] ?: true,
+            autoDetectGameEnabled = p[Keys.AUTO_DETECT_GAME] ?: true,
+            superLowRamMode = p[Keys.SUPER_LOW_RAM_MODE] ?: true,
             monitoringIntervalMs = p[Keys.MONITOR_INTERVAL_MS] ?: 1000L,
             frameGenMode = fgMode,
             frameGenProfile = fgProfile,
@@ -157,7 +165,8 @@ class UserPreferences(private val context: Context) {
                 touchPassThrough = p[Keys.HUD_TOUCH_PASS] ?: false,
                 imageStabilization = p[Keys.HUD_IMAGE_STAB] ?: false,
                 networkBoostActive = p[Keys.HUD_NET_BOOST] ?: false,
-                dndActive = p[Keys.HUD_DND_ACTIVE] ?: false
+                dndActive = p[Keys.HUD_DND_ACTIVE] ?: false,
+                headsUpBlocked = p[Keys.HUD_HEADS_UP_BLOCKED] ?: false
             ),
             coolingConfig = CoolingConfig(
                 mode = p[Keys.COOLING_MODE] ?: "SMART",
@@ -183,6 +192,14 @@ class UserPreferences(private val context: Context) {
 
     suspend fun setAutoRamMonitoring(enabled: Boolean) {
         context.dataStore.edit { it[Keys.AUTO_RAM_MONITOR] = enabled }
+    }
+
+    suspend fun setAutoDetectGameEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.AUTO_DETECT_GAME] = enabled }
+    }
+
+    suspend fun setSuperLowRamMode(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.SUPER_LOW_RAM_MODE] = enabled }
     }
 
     suspend fun setMonitoringIntervalMs(ms: Long) {
@@ -227,6 +244,7 @@ class UserPreferences(private val context: Context) {
             it[Keys.HUD_IMAGE_STAB] = config.imageStabilization
             it[Keys.HUD_NET_BOOST] = config.networkBoostActive
             it[Keys.HUD_DND_ACTIVE] = config.dndActive
+            it[Keys.HUD_HEADS_UP_BLOCKED] = config.headsUpBlocked
         }
     }
 

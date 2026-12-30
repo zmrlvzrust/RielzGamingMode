@@ -1,6 +1,7 @@
 package com.example.core.games
 
 import android.app.AppOpsManager
+import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
 import android.content.Context
 import android.content.Intent
@@ -34,6 +35,10 @@ data class InstalledAppItem(
 class InstalledGamesManager(private val context: Context) {
 
     private val iconCache = LruCache<String, Drawable>(120)
+
+    fun clearTransientCaches() {
+        iconCache.evictAll()
+    }
 
     suspend fun loadLaunchableApps(): List<InstalledAppItem> = withContext(Dispatchers.IO) {
         val pm = context.packageManager
@@ -213,9 +218,33 @@ class InstalledGamesManager(private val context: Context) {
         return try {
             val usm = context.getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
             val end = System.currentTimeMillis()
-            val begin = end - 15_000L
-            val stats = usm.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, begin, end)
-            stats?.maxByOrNull { it.lastTimeUsed }?.packageName
+            val begin = end - 2 * 60 * 60 * 1000L // last 2 hours so long gaming sessions still match!
+            val events = usm.queryEvents(begin, end)
+            val event = UsageEvents.Event()
+            var latestPkg: String? = null
+            var latestTime = 0L
+            val resumedEventType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                UsageEvents.Event.ACTIVITY_RESUMED
+            } else {
+                @Suppress("DEPRECATION")
+                UsageEvents.Event.MOVE_TO_FOREGROUND
+            }
+            while (events.hasNextEvent()) {
+                events.getNextEvent(event)
+                if (event.eventType == resumedEventType && event.timeStamp >= latestTime) {
+                    val pkg = event.packageName
+                    if (!pkg.isNullOrBlank() && pkg != "android" && !pkg.startsWith("com.android.systemui")) {
+                        latestPkg = pkg
+                        latestTime = event.timeStamp
+                    }
+                }
+            }
+            latestPkg ?: run {
+                val stats = usm.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, end - 86_400_000L, end)
+                stats?.filter { it.packageName != "android" && !it.packageName.startsWith("com.android.systemui") }
+                    ?.maxByOrNull { it.lastTimeUsed }
+                    ?.packageName
+            }
         } catch (_: Throwable) {
             null
         }
@@ -300,6 +329,8 @@ class InstalledGamesManager(private val context: Context) {
             lower.startsWith("com.transsion.gaming") ||
             lower == "com.google.android.gms" ||
             lower == "com.google.android.gsf" ||
+            lower == "com.google.android.webview" ||
+            lower.startsWith("com.google.android.trichromelibrary") ||
             lower.contains("inputmethod") ||
             lower.contains("keyboard") ||
             lower.contains("gboard") ||

@@ -133,7 +133,8 @@ class HardwareTelemetryMonitor(
         onePercentLowFps: Float? = null,
         frameJankPercent: Float? = null,
         frameLatencyMs: Float? = null,
-        fpsSource: String = "In-app FrameMetrics"
+        fpsSource: String = "In-app FrameMetrics",
+        skipHeavyGpuProbe: Boolean = false
     ): TelemetrySnapshot = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
 
@@ -146,7 +147,7 @@ class HardwareTelemetryMonitor(
         val ramPercent = if (totalMb > 0L) (usedMb.toFloat() / totalMb.toFloat()) * 100f else 0f
 
         // Try reading Cached RAM from /proc/meminfo (or via Shizuku if SELinux blocks direct read)
-        val cachedMb = readCachedRamMb()
+        val cachedMb = if (skipHeavyGpuProbe) null else readCachedRamMb()
 
         // 2. CPU usage & per-core frequencies
         val (cpuPct, cpuSource) = readCpuUsagePercent()
@@ -162,7 +163,7 @@ class HardwareTelemetryMonitor(
         val cpuTemp = readCpuThermalTempC()
 
         // 3. GPU telemetry: MediaTek/Mali & Adreno sysfs with one-time caching + Shizuku dumpsys gpu memory fallback
-        val (gpuBusy, gpuClock, gpuMemMb) = readGpuMetrics()
+        val (gpuBusy, gpuClock, gpuMemMb) = readGpuMetrics(skipHeavyShizukuProbe = skipHeavyGpuProbe)
 
         // 4. Battery & Power (Voltage * Current)
         val batteryIntent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
@@ -367,7 +368,7 @@ class HardwareTelemetryMonitor(
         return null
     }
 
-    private suspend fun readGpuMetrics(): Triple<Float?, Int?, Int?> {
+    private suspend fun readGpuMetrics(skipHeavyShizukuProbe: Boolean = false): Triple<Float?, Int?, Int?> {
         val shizukuReady = shizukuBridge.status.value.isReady
         if (shizukuReady && !lastShizukuReadyForGpu) {
             gpuShizukuAttempted = false
@@ -408,7 +409,8 @@ class HardwareTelemetryMonitor(
         }
         var memMb: Int? = cachedGpuMemMb
         val nowMs = System.currentTimeMillis()
-        val shouldQueryShizuku = (busy == null || clk == null) &&
+        val shouldQueryShizuku = !skipHeavyShizukuProbe &&
+            (busy == null || clk == null) &&
             shizukuReady &&
             (!gpuShizukuAttempted || (gpuShizukuSupported && nowMs - lastGpuProbeTimeMs >= 4_000L))
 

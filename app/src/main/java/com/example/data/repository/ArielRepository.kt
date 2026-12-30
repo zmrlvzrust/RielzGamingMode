@@ -65,6 +65,8 @@ class ArielRepository(
     suspend fun setActivePreset(preset: String) = prefs.setActivePreset(preset)
     suspend fun setSelectedGame(pkg: String?) = prefs.setSelectedGamePackage(pkg)
     suspend fun setAutoRamMonitoring(enabled: Boolean) = prefs.setAutoRamMonitoring(enabled)
+    suspend fun setAutoDetectGameEnabled(enabled: Boolean) = prefs.setAutoDetectGameEnabled(enabled)
+    suspend fun setSuperLowRamMode(enabled: Boolean) = prefs.setSuperLowRamMode(enabled)
     suspend fun setMonitoringIntervalMs(ms: Long) = prefs.setMonitoringIntervalMs(ms)
     suspend fun updateHudConfig(config: HudConfig) = prefs.updateHudConfig(config)
     suspend fun updateCoolingConfig(config: CoolingConfig) = prefs.updateCoolingConfig(config)

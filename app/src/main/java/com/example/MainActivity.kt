@@ -197,6 +197,8 @@ private fun ArielGamingRoot(viewModel: MainViewModel) {
     val statusBanner by viewModel.statusBanner.collectAsStateWithLifecycle()
     val availableUpdate by viewModel.availableUpdate.collectAsStateWithLifecycle()
     val isCheckingUpdate by viewModel.isCheckingUpdate.collectAsStateWithLifecycle()
+    val isSuperLowRamActive by viewModel.isSuperLowRamActive.collectAsStateWithLifecycle()
+    val postMatchReport by viewModel.postMatchReport.collectAsStateWithLifecycle()
 
     // Option A flows
     val configTargetId by viewModel.configTargetId.collectAsStateWithLifecycle()
@@ -520,6 +522,11 @@ private fun ArielGamingRoot(viewModel: MainViewModel) {
                                         coolingActive = coolingState.isActive,
                                         liveRecording = liveRecordingUi,
                                         optimizationReport = optimizationReport,
+                                        autoDetectGameEnabled = settings.autoDetectGameEnabled,
+                                        superLowRamMode = settings.superLowRamMode,
+                                        isSuperLowRamActive = isSuperLowRamActive,
+                                        onToggleAutoDetectGame = { viewModel.setAutoDetectGameEnabled(it) },
+                                        onToggleSuperLowRam = { viewModel.setSuperLowRamMode(it) },
                                         onActivateGamingMode = {
                                             requestNotificationsIfNeeded()
                                             viewModel.activateGamingMode()
@@ -663,6 +670,17 @@ private fun ArielGamingRoot(viewModel: MainViewModel) {
                     viewModel.dismissUpdateDialog()
                 },
                 onDismiss = { viewModel.dismissUpdateDialog() }
+            )
+        }
+
+        postMatchReport?.let { report ->
+            PostMatchReportDialog(
+                report = report,
+                onOpenHistory = {
+                    viewModel.dismissPostMatchReport()
+                    activeSubRoute = SubRoute.HistoryAnalytics
+                },
+                onDismiss = { viewModel.dismissPostMatchReport() }
             )
         }
     }
@@ -1057,6 +1075,217 @@ private fun UpdateAvailableDialog(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun PostMatchReportDialog(
+    report: com.example.viewmodel.PostMatchReport,
+    onOpenHistory: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val s = report.session
+    val prev = report.previousSession
+    val durationMin = s.durationSeconds / 60L
+    val durationSec = s.durationSeconds % 60L
+    val durationText = if (durationMin > 0L) "${durationMin}m ${durationSec}d" else "${durationSec}d"
+    val fpsDelta = if (s.avgFps != null && prev?.avgFps != null) s.avgFps - prev.avgFps else null
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        val cardShape = RoundedCornerShape(24.dp)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 22.dp)
+                .clip(cardShape)
+                .background(
+                    Brush.verticalGradient(
+                        listOf(
+                            Color(0xFF0E2945),
+                            CarbonSurface,
+                            Color(0xFF061322)
+                        )
+                    )
+                )
+                .border(
+                    1.1.dp,
+                    Brush.verticalGradient(
+                        listOf(NeonCyan.copy(alpha = 0.65f), ElectricBlue.copy(alpha = 0.22f))
+                    ),
+                    cardShape
+                )
+                .padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "RINGKASAN PERFORMA",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = NeonCyan
+                    )
+                    Text(
+                        text = s.gameName,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "Durasi $durationText • Preset ${s.presetUsed}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextSecondary
+                    )
+                }
+                if (fpsDelta != null) {
+                    val isUp = fpsDelta >= 0f
+                    val deltaColor = if (isUp) ThermalGood else ThermalCritical
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(deltaColor.copy(alpha = 0.16f))
+                            .border(0.9.dp, deltaColor.copy(alpha = 0.5f), RoundedCornerShape(50))
+                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                    ) {
+                        Text(
+                            text = "${if (isUp) "+" else ""}${"%.1f".format(fpsDelta)} FPS",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = deltaColor
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                ReportStatTile(
+                    label = "AVG FPS",
+                    value = s.avgFps?.let { "${"%.1f".format(it)}" } ?: "N/A",
+                    accent = NeonCyan,
+                    modifier = Modifier.weight(1f)
+                )
+                ReportStatTile(
+                    label = "1% LOW",
+                    value = s.onePercentLowFps?.let { "${"%.1f".format(it)}" } ?: "N/A",
+                    accent = ElectricBlue,
+                    modifier = Modifier.weight(1f)
+                )
+                ReportStatTile(
+                    label = "MIN / MAX",
+                    value = if (s.minFps != null && s.maxFps != null) "${s.minFps.toInt()}/${s.maxFps.toInt()}" else "N/A",
+                    accent = ThermalGood,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                ReportStatTile(
+                    label = "SUHU PUNCAK",
+                    value = "${"%.1f".format(s.peakTempC)}°C",
+                    accent = if (s.peakTempC >= 42f) ThermalCritical else ThermalWarm,
+                    modifier = Modifier.weight(1f)
+                )
+                ReportStatTile(
+                    label = "AVG RAM",
+                    value = "${s.avgRamPercent.toInt()}%",
+                    accent = if (s.avgRamPercent >= 85f) ThermalCritical else NeonCyan,
+                    modifier = Modifier.weight(1f)
+                )
+                ReportStatTile(
+                    label = "DAYA",
+                    value = s.estimatedAvgPowerW?.let { "${"%.1f".format(it)}W" } ?: "N/A",
+                    accent = TacticalPurple,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            if (prev != null) {
+                Text(
+                    text = "Dibanding sesi ${s.gameName} sebelumnya (${prev.avgFps?.let { "${"%.1f".format(it)} FPS" } ?: "FPS N/A"}, puncak ${"%.1f".format(prev.peakTempC)}°C).",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextMuted
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onOpenHistory,
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("post_match_history_button"),
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, GlassStroke)
+                ) {
+                    Text("Riwayat", color = TextPrimary)
+                }
+                Button(
+                    onClick = onDismiss,
+                    modifier = Modifier
+                        .weight(1.2f)
+                        .heightIn(min = 48.dp)
+                        .testTag("post_match_close_button"),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = NeonCyan,
+                        contentColor = ObsidianBlack
+                    )
+                ) {
+                    Text("Selesai", fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReportStatTile(
+    label: String,
+    value: String,
+    accent: Color,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(ObsidianBlack.copy(alpha = 0.55f))
+            .border(0.8.dp, accent.copy(alpha = 0.30f), RoundedCornerShape(14.dp))
+            .padding(vertical = 10.dp, horizontal = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = accent,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.Bold,
+            color = TextPrimary,
+            maxLines = 1
+        )
     }
 }
 

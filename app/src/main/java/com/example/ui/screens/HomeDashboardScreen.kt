@@ -140,6 +140,11 @@ fun HomeDashboardScreen(
     coolingActive: Boolean,
     liveRecording: LiveRecordingUi,
     optimizationReport: OptimizationReport?,
+    autoDetectGameEnabled: Boolean = true,
+    superLowRamMode: Boolean = true,
+    isSuperLowRamActive: Boolean = false,
+    onToggleAutoDetectGame: (Boolean) -> Unit = {},
+    onToggleSuperLowRam: (Boolean) -> Unit = {},
     onActivateGamingMode: () -> Unit,
     onStopGamingMode: () -> Unit,
     onToggleRecord: () -> Unit,
@@ -259,6 +264,19 @@ fun HomeDashboardScreen(
                         onToggle = {
                             if (isGamingModeActive) onStopGamingMode() else onActivateGamingMode()
                         }
+                    )
+                }
+            }
+
+            // 2b. Flagship Automation Strip: Auto-Detect Game & Mode Super Hemat RAM
+            item {
+                Box(Modifier.padding(horizontal = 16.dp)) {
+                    FlagshipAutomationCard(
+                        autoDetectGameEnabled = autoDetectGameEnabled,
+                        superLowRamMode = superLowRamMode,
+                        isSuperLowRamActive = isSuperLowRamActive,
+                        onToggleAutoDetectGame = onToggleAutoDetectGame,
+                        onToggleSuperLowRam = onToggleSuperLowRam
                     )
                 }
             }
@@ -1351,3 +1369,131 @@ private fun UtilityListRow(
         Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = TextMuted, modifier = Modifier.size(18.dp))
     }
 }
+
+@Composable
+private fun FlagshipAutomationCard(
+    autoDetectGameEnabled: Boolean,
+    superLowRamMode: Boolean,
+    isSuperLowRamActive: Boolean,
+    onToggleAutoDetectGame: (Boolean) -> Unit,
+    onToggleSuperLowRam: (Boolean) -> Unit
+) {
+    GroupedListCard {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(NeonCyan.copy(alpha = 0.14f))
+                    .border(0.6.dp, NeonCyan.copy(alpha = 0.30f), RoundedCornerShape(10.dp)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.SportsEsports,
+                    contentDescription = "Auto-Detect Game",
+                    tint = NeonCyan,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Auto-Detect Game",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = TextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "Profil & HUD jalan otomatis saat game dibuka",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Switch(
+                checked = autoDetectGameEnabled,
+                onCheckedChange = onToggleAutoDetectGame,
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("home_auto_detect_switch"),
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = ObsidianBlack,
+                    checkedTrackColor = NeonCyan,
+                    uncheckedThumbColor = TextMuted,
+                    uncheckedTrackColor = ElevatedCarbon
+                )
+            )
+        }
+        HairlineDivider()
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(AccentEmerald.copy(alpha = 0.14f))
+                    .border(0.6.dp, AccentEmerald.copy(alpha = 0.30f), RoundedCornerShape(10.dp)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Memory,
+                    contentDescription = "Super Hemat RAM",
+                    tint = AccentEmerald,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "Super Hemat RAM",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (isSuperLowRamActive) {
+                        StatusPill(label = "AKTIF", color = AccentEmerald)
+                    }
+                }
+                Text(
+                    text = "Buang cache & ringankan polling saat RAM ≥ 82%",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Switch(
+                checked = superLowRamMode,
+                onCheckedChange = onToggleSuperLowRam,
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("home_super_low_ram_switch"),
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = ObsidianBlack,
+                    checkedTrackColor = AccentEmerald,
+                    uncheckedThumbColor = TextMuted,
+                    uncheckedTrackColor = ElevatedCarbon
+                )
+            )
+        }
+    }
+}
+
